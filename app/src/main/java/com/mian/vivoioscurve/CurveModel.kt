@@ -82,7 +82,8 @@ object CurvePresets {
     ): Pair<Float, Float> {
         val s = strength.coerceIn(0f, 1f)
         val originalFreq = kotlin.math.sqrt(originalStiffness.coerceAtLeast(1f))
-        val targetFreq = target.frequency / scaleResponse.coerceAtLeast(0.25f)
+        // scaleResponse > 1 = faster (multiply target frequency)
+        val targetFreq = target.frequency * scaleResponse.coerceIn(0.25f, 4f)
         val z = lerp(originalDamping.coerceIn(0.01f, 10f), target.dampingRatio, s)
         val w = lerp(originalFreq, targetFreq, s)
         return z to (w * w)
