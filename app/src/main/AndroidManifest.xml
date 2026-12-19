@@ -20,6 +20,11 @@
             </intent-filter>
         </activity>
 
+        <provider
+            android:name="io.github.libxposed.service.XposedProvider"
+            android:authorities="${applicationId}.XposedService"
+            android:exported="true" />
+
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="iOS 弹簧曲线 for vivo 系统桌面" />
         <meta-data android:name="xposedminversion" android:value="93" />
