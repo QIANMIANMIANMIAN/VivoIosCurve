@@ -59,9 +59,8 @@ class XposedEntry : XposedModule() {
         runCatching {
             val prefs: SharedPreferences? = getRemotePreferences(Prefs.REMOTE_GROUP)
             val cfg = Prefs.fromRemote(prefs)
-            if (cfg.enabled != config.enabled || cfg.spec != config.spec ||
-                cfg.strength != config.strength || cfg.scale != config.scale) {
-                logInfo("config ${config.enabled}->${cfg.enabled} spec=${cfg.spec} strength=${cfg.strength} scale=${cfg.scale}")
+            if (cfg != config) {
+                logInfo("config $config -> $cfg")
             }
             config = cfg
         }
@@ -70,8 +69,11 @@ class XposedEntry : XposedModule() {
     private fun installHooks(cl: ClassLoader) {
         if (!installed.compareAndSet(false, true)) return
         runCatching { CurveHooks.install(this, cl) }
-            .onSuccess { logInfo("hooks installed") }
-            .onFailure { logError("install failed: $it") }
+            .onSuccess { logInfo("curve hooks installed") }
+            .onFailure { logError("curve hooks failed: $it") }
+        runCatching { TiltHooks.install(this, cl) }
+            .onSuccess { logInfo("tilt hooks installed") }
+            .onFailure { logError("tilt hooks failed: $it") }
     }
 
     internal fun logInfo(msg: String) {

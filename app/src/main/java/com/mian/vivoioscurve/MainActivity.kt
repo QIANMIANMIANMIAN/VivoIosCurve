@@ -35,6 +35,12 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
     private lateinit var dampingLabel: TextView
     private lateinit var responseLabel: TextView
     private lateinit var presetGroup: RadioGroup
+    private lateinit var tiltSwitch: Switch
+    private lateinit var tiltJavaSwitch: Switch
+    private lateinit var tiltAngleSeek: SeekBar
+    private lateinit var tiltDepthSeek: SeekBar
+    private lateinit var tiltAngleLabel: TextView
+    private lateinit var tiltDepthLabel: TextView
     private val customRow = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
@@ -114,6 +120,34 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         }
         root.addView(scaleSeek)
 
+        root.addView(section("倾斜透视动画"))
+        tiltSwitch = Switch(this).apply {
+            text = "启用倾斜透视（回桌面时窗口 3D 倾斜）"
+            isChecked = prefs.getBoolean(Prefs.KEY_TILT_ENABLED, true)
+            setOnCheckedChangeListener { _, v ->
+                prefs.edit().putBoolean(Prefs.KEY_TILT_ENABLED, v).apply(); push()
+            }
+        }
+        root.addView(tiltSwitch)
+        tiltJavaSwitch = Switch(this).apply {
+            text = "使用 Java 动画通道（关闭系统 SF 通道）"
+            isChecked = prefs.getBoolean(Prefs.KEY_TILT_FORCE_JAVA, true)
+            setOnCheckedChangeListener { _, v ->
+                prefs.edit().putBoolean(Prefs.KEY_TILT_FORCE_JAVA, v).apply(); push()
+            }
+        }
+        root.addView(tiltJavaSwitch)
+        tiltAngleLabel = label(); root.addView(tiltAngleLabel)
+        tiltAngleSeek = seek(0, 20, prefs.getInt(Prefs.KEY_TILT_ANGLE, 9)) { v ->
+            prefs.edit().putInt(Prefs.KEY_TILT_ANGLE, v).apply(); updateLabels(); push()
+        }
+        root.addView(tiltAngleSeek)
+        tiltDepthLabel = label(); root.addView(tiltDepthLabel)
+        tiltDepthSeek = seek(400, 2000, prefs.getInt(Prefs.KEY_TILT_DEPTH, 900)) { v ->
+            prefs.edit().putInt(Prefs.KEY_TILT_DEPTH, v).apply(); updateLabels(); push()
+        }
+        root.addView(tiltDepthSeek)
+
         root.addView(Button(this).apply {
             text = "恢复默认"
             setOnClickListener {
@@ -125,7 +159,10 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
                     .putInt(Prefs.KEY_RESPONSE, 260)
                     .putInt(Prefs.KEY_STRENGTH, 100)
                     .putInt(Prefs.KEY_SCALE, 100)
-                    .putInt(Prefs.KEY_SCALE, 100)
+                    .putBoolean(Prefs.KEY_TILT_ENABLED, true)
+                    .putInt(Prefs.KEY_TILT_ANGLE, 9)
+                    .putInt(Prefs.KEY_TILT_DEPTH, 900)
+                    .putBoolean(Prefs.KEY_TILT_FORCE_JAVA, true)
                     .apply()
                 reloadUi(); push()
             }
@@ -160,6 +197,10 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         CurvePresets.builtIns.indexOfFirst { it.id == preset }.takeIf { it >= 0 }?.let {
             presetGroup.check(1000 + it)
         }
+        tiltSwitch.isChecked = prefs.getBoolean(Prefs.KEY_TILT_ENABLED, true)
+        tiltJavaSwitch.isChecked = prefs.getBoolean(Prefs.KEY_TILT_FORCE_JAVA, true)
+        tiltAngleSeek.progress = prefs.getInt(Prefs.KEY_TILT_ANGLE, 9).coerceIn(0, 20)
+        tiltDepthSeek.progress = (prefs.getInt(Prefs.KEY_TILT_DEPTH, 900) - 400).coerceIn(0, 1600)
         updateLabels()
     }
 
@@ -168,6 +209,8 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         responseLabel.text = "响应时长  ${responseSeek.progress + 140} ms"
         strengthLabel.text = "曲线强度  ${strengthSeek.progress}%"
         scaleLabel.text = "速度倍率  ${scaleSeek.progress + 50}%"
+        tiltAngleLabel.text = "倾斜角度  ${tiltAngleSeek.progress}°"
+        tiltDepthLabel.text = "透视深度  ${tiltDepthSeek.progress + 400} px（越小越强）"
     }
 
     private fun push() {
@@ -182,6 +225,10 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
                 .putInt(Prefs.KEY_RESPONSE, prefs.getInt(Prefs.KEY_RESPONSE, 260))
                 .putInt(Prefs.KEY_STRENGTH, prefs.getInt(Prefs.KEY_STRENGTH, 100))
                 .putInt(Prefs.KEY_SCALE, prefs.getInt(Prefs.KEY_SCALE, 100))
+                .putBoolean(Prefs.KEY_TILT_ENABLED, prefs.getBoolean(Prefs.KEY_TILT_ENABLED, true))
+                .putInt(Prefs.KEY_TILT_ANGLE, prefs.getInt(Prefs.KEY_TILT_ANGLE, 9))
+                .putInt(Prefs.KEY_TILT_DEPTH, prefs.getInt(Prefs.KEY_TILT_DEPTH, 900))
+                .putBoolean(Prefs.KEY_TILT_FORCE_JAVA, prefs.getBoolean(Prefs.KEY_TILT_FORCE_JAVA, true))
                 .apply()
         }
     }
