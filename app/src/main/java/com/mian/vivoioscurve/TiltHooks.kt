@@ -26,6 +26,11 @@ object TiltHooks {
 
     private val reentrant = ThreadLocal<Boolean>()
 
+    private val ASKIP = arrayOf(
+        "Wallpaper", "StatusBar", "NavigationBar", "InputConsumer",
+        "ScreenDecor", "Dim Layer", "IconWindow", "FloatingIcon", "Splash",
+    )
+
     fun install(entry: XposedEntry, cl: ClassLoader) {
         installProgress(entry, cl)
         installTilt(entry, cl)
@@ -68,6 +73,7 @@ object TiltHooks {
 
             val l = b0.getDeclaredMethod("l", txCls, fCls)
             val fA = fCls.getDeclaredField("a").apply { isAccessible = true }
+            val fK = fCls.getDeclaredField("k").apply { isAccessible = true }   // activityType
             val scField = scCompatCls.getDeclaredField("mSurfaceControl").apply { isAccessible = true }
             val txField = txCls.getDeclaredField("mTransaction").apply { isAccessible = true }
             val nameField = runCatching {
@@ -88,7 +94,13 @@ object TiltHooks {
                     val compat = fA.get(f) ?: return@runCatching
                     val sc = scField.get(compat) ?: return@runCatching
                     val name = nameField?.get(sc) as? String
-                    if (name != null && !(name.contains("Task=") || name.contains("AppWindow"))) return@runCatching
+                    // Skip launcher chrome and system bars; app leashes are named
+                    // "Task=…", "AppWindow", "animation-leash of …" etc.
+                    if (name != null && ASKIP.any { name.contains(it) }) return@runCatching
+                    // Fallback when mName is unavailable (hidden API): activityType 2/3
+                    // are wallpaper / system-bar targets.
+                    val actType = runCatching { fK.getInt(f) }.getOrDefault(0)
+                    if (actType == 2 || actType == 3) return@runCatching
                     val py = TiltMath.perspective(TiltState.fresh(), t.angleDeg, t.depth)
                     if (py == 0f && lastPy[0] == 0f) return@runCatching
                     val realTx = txField.get(tx) ?: return@runCatching
