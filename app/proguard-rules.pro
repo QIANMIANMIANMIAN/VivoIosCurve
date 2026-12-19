@@ -1,0 +1,3 @@
+-keep class com.mian.vivoioscurve.XposedEntry { <init>(); }
+-keep class io.github.libxposed.** { *; }
+-dontwarn io.github.libxposed.**

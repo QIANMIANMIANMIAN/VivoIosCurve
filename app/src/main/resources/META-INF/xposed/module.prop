@@ -1,0 +1,5 @@
+minApiVersion=102
+targetApiVersion=102
+staticScope=true
+autoHotReload=true
+description=iOS-style spring curves for vivo launcher app transitions.

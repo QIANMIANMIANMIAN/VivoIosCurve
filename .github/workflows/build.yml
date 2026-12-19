@@ -1,0 +1,66 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools build-tools;37.0.0 platforms;android-37.0"
+          log-accepted-android-sdk-licenses: false
+
+      - name: Configure SDK path
+        run: |
+          chmod +x gradlew
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble debug
+        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VivoIosCurve-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Publish nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out && cp app/build/outputs/apk/debug/*.apk out/
+          TAG=nightly
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            for a in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
+              gh release delete-asset "$TAG" "$a" -y || true
+            done
+            gh release upload "$TAG" out/*.apk --clobber
+            gh release edit "$TAG" --notes "Build from $(git rev-parse --short HEAD)" --prerelease
+          else
+            gh release create "$TAG" out/*.apk --prerelease --title "夜间构建" --notes "Build from $(git rev-parse --short HEAD)"
+          fi
