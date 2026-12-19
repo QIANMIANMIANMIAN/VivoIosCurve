@@ -19,7 +19,7 @@ object Prefs {
     const val KEY_DAMPING = "damping"            // custom damping (percent, 40..140)
     const val KEY_RESPONSE = "response"          // custom response ms (140..800)
 
-    inner class Data(val context: Context) {
+    class Data(val context: Context) {
         val prefs: SharedPreferences = context.getSharedPreferences("vios_curve", Context.MODE_PRIVATE)
 
         fun getEnabled() = prefs.getBoolean(KEY_ENABLED, true)

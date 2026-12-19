@@ -32,8 +32,8 @@ object CurveHooks {
         // ---- 1) apptransition.utils.b ----
         runCatching {
             val cls = cl.loadClass(T_B)
-            val f = method(cls, "f", Float::class.javaPrimitiveType)
-            val h = method(cls, "h", Float::class.javaPrimitiveType)
+            val f = method(cls, "f", java.lang.Float.TYPE)
+            val h = method(cls, "h", java.lang.Float.TYPE)
 
             hook(entry, f) { chain ->
                 if (bypass()) return@hook chain.proceed()
@@ -67,16 +67,16 @@ object CurveHooks {
         // ---- 2) SpringAnimationBuilder ----
         runCatching {
             val cls = cl.loadClass(T_BUILDER)
-            val setD = method(cls, "setDampingRatio", Float::class.javaPrimitiveType)
-            val setS = method(cls, "setStiffness", Float::class.javaPrimitiveType)
+            val setD = method(cls, "setDampingRatio", java.lang.Float.TYPE)
+            val setS = method(cls, "setStiffness", java.lang.Float.TYPE)
             hookBuilderPair(entry, setD, setS, dampingIsDouble = false)
         }.onFailure { entry.logInfo("builder hook skipped: $it") }
 
         // ---- 3) SpringAnimationHelper$SpringForce ----
         runCatching {
             val cls = cl.loadClass(T_HELPER)
-            val setD = method(cls, "setDampingRatio", Double::class.javaPrimitiveType)
-            val setS = method(cls, "setStiffness", Float::class.javaPrimitiveType)
+            val setD = method(cls, "setDampingRatio", java.lang.Double.TYPE)
+            val setS = method(cls, "setStiffness", java.lang.Float.TYPE)
             hookBuilderPair(entry, setD, setS, dampingIsDouble = true)
         }.onFailure { entry.logInfo("helper hook skipped: $it") }
     }
