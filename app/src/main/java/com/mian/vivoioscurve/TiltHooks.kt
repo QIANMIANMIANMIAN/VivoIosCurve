@@ -57,11 +57,12 @@ object TiltHooks {
 
     /**
      * Surface names look like "Surface(name=Task=3145)/@0x741539d_pkg_transition-leash".
-     * The pointer changes whenever the Surface is recreated, so strip it: the task id and
-     * package in the rest of the name are what stay constant across an animation.
+     * Keep the pointer: within one animation it is constant, and it is what separates two
+     * live leash instances of the same task. Without it the old and new leash shared one
+     * state and their scales overwrote each other (0.90 -> 0.38 -> 0.93 -> 0.12).
      */
     private fun keyOf(sc: Any, name: String?): String =
-        name?.replace(POINTER, "@") ?: "id:" + System.identityHashCode(sc)
+        name ?: "id:" + System.identityHashCode(sc)
 
     fun install(entry: XposedEntry, cl: ClassLoader) {
         installTilt(entry, cl)
