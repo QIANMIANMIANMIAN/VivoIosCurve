@@ -23,8 +23,8 @@ import kotlin.math.sin
  */
 data class TiltConfig(
     val enabled: Boolean = true,
-    val angleDeg: Float = 5f,        // 0..15 degrees
-    val depthFactor: Float = 2.5f,   // camera distance in window heights (bigger = subtler)
+    val angleDeg: Float = 8f,        // 0..20 degrees
+    val depthFactor: Float = 0.9f,   // camera distance in window heights (bigger = subtler)
     val forceJavaPath: Boolean = true,
 )
 
