@@ -43,7 +43,8 @@ object TiltHooks {
 
     private class SurfaceState {
         val motion = GenieMotion()
-        var lastProgress = Float.NaN
+        var smooth = Float.NaN
+        var dirAnchor = Float.NaN
         var opening = false
         var lastAt = 0L
     }
@@ -128,14 +129,27 @@ object TiltHooks {
                     // Deriving direction from frame-to-frame scale was unstable: the scale jumps
                     // between frames and flipped opening every other frame, resetting the spring.
                     var progress = runCatching { fG.getFloat(f) }.getOrElse { Float.NaN }
-                    if (!progress.isFinite()) {
+                    if (!progress.isFinite() || progress < 0f || progress > 1f) {
                         progress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
                     }
                     progress = progress.coerceIn(0f, 1f)
+
+                    // Smooth the noisy per-frame scale, then flip direction only after the
+                    // smoothed progress has moved 0.03 past the last direction anchor.
+                    // Flipping on a single-frame comparison reset the spring every odd frame.
+                    st.smooth = if (st.smooth.isNaN()) progress else st.smooth * 0.6f + progress * 0.4f
+                    if (st.dirAnchor.isNaN()) {
+                        st.dirAnchor = st.smooth
+                        st.opening = false
+                    } else if (st.smooth < st.dirAnchor - 0.03f) {
+                        st.opening = true
+                        st.dirAnchor = st.smooth
+                    } else if (st.smooth > st.dirAnchor + 0.03f) {
+                        st.opening = false
+                        st.dirAnchor = st.smooth
+                    }
+                    val opening = st.opening
                     val minimized = (1.0 - progress).toDouble()
-                    val opening = if (st.lastProgress.isNaN()) false else progress < st.lastProgress
-                    st.opening = opening
-                    st.lastProgress = progress
                     val remaining = (1f - scale).coerceAtLeast(.20f)
                     val centerX = crop.left + winW * .5f
                     val centerY = crop.top + winH * .5f
