@@ -131,7 +131,7 @@ object TiltHooks {
                     val objCenterY = top + h * .5f
                     val row = ((objCenterY - centerY) * 2.0 / winH / remaining).coerceIn(-1.0, 1.0)
                     val column = ((objCenterX - centerX) * 2.0 / winW / remaining).coerceIn(-1.0, 1.0)
-                    val iconWidth = ANCHOR * winH / winW
+                    val iconWidth = (ANCHOR * winH / winW).toDouble()
                     val iconLeft = ((1.0 + column - iconWidth) * .5).coerceIn(0.0, 1.0)
 
                     val intensity = ((t.angleDeg / 12f) * (0.9f / t.depthFactor.coerceAtLeast(0.2f)))
