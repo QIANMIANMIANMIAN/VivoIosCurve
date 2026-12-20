@@ -138,8 +138,9 @@ object TiltHooks {
                     val key = keyOf(sc, name)
                     val st = states.getOrPut(key) { SurfaceState() }
 
-                    // Progress from the window scale: continuous every frame, unlike field g
-                    // (appToRecentsAnimProgress), which jumps 1.00 -> 0.73 -> 0.48 -> 1.00.
+                    // Progress from the window scale, which every frame advances smoothly.
+                    // Field g (appToRecentsAnimProgress) is written by the launcher but jumps
+                    // 1.00 -> 0.34 -> 1.00 mid-animation, so keep it for the log only.
                     val gRaw = runCatching { fG.getFloat(f) }.getOrElse { Float.NaN }
                     val progress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
                     val minimizedF = 1f - progress

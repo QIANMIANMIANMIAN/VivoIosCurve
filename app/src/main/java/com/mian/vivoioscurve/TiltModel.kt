@@ -186,7 +186,19 @@ class GenieMotion {
     }
 
     private fun targetForBounds(measured: Double, opening: Boolean, fresh: Boolean): Double {
-        if (fresh || opening != nominalOpening) {
+        // Only re-target when the direction actually changes and the last motion has
+        // settled. Re-targeting mid-flight throws away the accumulated spring state,
+        // which is what made the deformation flicker between shapes.
+        if (fresh) {
+            nominalOpening = opening
+            directionAnchor = measured
+            return if (opening) 0.0 else 1.0
+        }
+        if (opening != nominalOpening && abs(bounds.position - lastTarget) > .02) {
+            // Still busy with the previous direction; ignore the flip for now.
+            return lastTarget
+        }
+        if (opening != nominalOpening) {
             nominalOpening = opening
             directionAnchor = measured
             return if (opening) 0.0 else 1.0
