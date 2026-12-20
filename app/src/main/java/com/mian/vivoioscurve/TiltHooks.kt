@@ -43,8 +43,8 @@ object TiltHooks {
 
     private class SurfaceState {
         val motion = GenieMotion()
-        var lastScale = 0f
-        var opening = true
+        var lastProgress = Float.NaN
+        var opening = false
         var lastAt = 0L
     }
 
@@ -74,6 +74,7 @@ object TiltHooks {
             val fD = fCls.getDeclaredField("d").apply { isAccessible = true }   // Matrix
             val fE = fCls.getDeclaredField("e").apply { isAccessible = true }   // crop Rect
             val fK = fCls.getDeclaredField("k").apply { isAccessible = true }   // activityType
+            val fG = fCls.getDeclaredField("g").apply { isAccessible = true }   // appToRecentsAnimProgress
             val scField = scCompatCls.getDeclaredField("mSurfaceControl").apply { isAccessible = true }
             val txField = txCls.getDeclaredField("mTransaction").apply { isAccessible = true }
             val nameField = runCatching {
@@ -121,12 +122,20 @@ object TiltHooks {
                     val now = System.nanoTime()
                     val key = keyOf(sc, name)
                     val st = states.getOrPut(key) { SurfaceState() }
-                    val opening = if (st.lastScale == 0f) false else scale > st.lastScale
-                    st.opening = opening
-                    st.lastScale = scale
 
-                    val progress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
+                    // Progress comes straight from the launcher's own field g
+                    // (TransformParams.appToRecentsAnimProgress, 0 = app shown, 1 = recents/home).
+                    // Deriving direction from frame-to-frame scale was unstable: the scale jumps
+                    // between frames and flipped opening every other frame, resetting the spring.
+                    var progress = runCatching { fG.getFloat(f) }.getOrElse { Float.NaN }
+                    if (!progress.isFinite()) {
+                        progress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
+                    }
+                    progress = progress.coerceIn(0f, 1f)
                     val minimized = (1.0 - progress).toDouble()
+                    val opening = if (st.lastProgress.isNaN()) false else progress < st.lastProgress
+                    st.opening = opening
+                    st.lastProgress = progress
                     val remaining = (1f - scale).coerceAtLeast(.20f)
                     val centerX = crop.left + winW * .5f
                     val centerY = crop.top + winH * .5f
@@ -150,11 +159,11 @@ object TiltHooks {
 
                     if (Diag.allow("render", 200)) {
                         Diag.log(entry, "render",
-                            "l s=%.3f prog=%.2f open=%s row=%.2f col=%.2f shape=%s scale=%.3f name=%s".format(
+                            "l s=%.3f prog=%.2f open=%s row=%.2f col=%.2f shape=%s name=%s".format(
                                 scale, progress, opening, row, column,
                                 if (shape == null) "null" else "top=%.3f bot=%.3f tw=%.3f bw=%.3f".format(
                                     shape.topOffset, shape.bottomOffset, shape.topWidth, shape.bottomWidth),
-                                scale, name))
+                                name))
                     }
 
                     val out = if (shape != null) TiltMath.compose(values, left, top, w, h, shape) else null
