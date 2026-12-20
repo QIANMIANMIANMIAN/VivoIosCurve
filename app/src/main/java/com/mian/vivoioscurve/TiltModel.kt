@@ -4,6 +4,7 @@ package com.mian.vivoioscurve
 import android.graphics.Matrix
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -176,7 +177,7 @@ class SpringMotion(
             val ramp = .18f
             if (u < ramp) return gain * (1f - 1.30f * u * u / (ramp * (2f - .70f * ramp)))
             val x = (1f - u) / (1f - ramp)
-            return gain * 2f * (1f - ramp) / (2f - .70f * ramp) * pow(x, 1.30f)
+            return gain * 2f * (1f - ramp) / (2f - .70f * ramp) * x.toDouble().pow(1.30).toFloat()
         }
         if (duration < .5f) return 2f * duration * turnBase(t, p)
         return turnBase(t, p)
@@ -251,10 +252,8 @@ class SpringMotion(
     fun isDone(nowNs: Long): Boolean {
         val t = elapsed(nowNs)
         val phase = SpringClock.progress(gridClock(t), damping, response)
-        return opening ? progressAt(nowNs) >= .985f : phase >= .90f or t >= .75f
+        return (if (opening) progressAt(nowNs) >= .985f else phase >= .90f) || t >= .75f
     }
-
-    private fun pow(x: Float, y: Float): Float = kotlin.math.pow(x.toDouble(), y.toDouble()).toFloat()
 }
 
 object TiltMath {

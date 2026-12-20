@@ -161,7 +161,7 @@ object TiltHooks {
 
                     // Fallback damping/response when the launcher's own spring values are
                     // unavailable: same defaults as the module's own curve config.
-                    val springDamping = entry.config.spec.damping.coerceIn(.2f, 1.6f)
+                    val springDamping = entry.config.spec.dampingRatio.coerceIn(.2f, 1.6f)
                     val springResponse = entry.config.spec.response.coerceIn(.05f, 1.2f)
 
                     val idle = st.lastAt != 0L && now - st.lastAt > 700_000_000L
@@ -235,7 +235,7 @@ object TiltHooks {
                     val objCenterY = top + h * .5f
                     val row = ((objCenterY - centerY) * 2.0 / winH / remaining).coerceIn(-1.0, 1.0).toFloat()
                     val column = ((objCenterX - centerX) * 2.0 / winW / remaining).coerceIn(-1.0, 1.0).toFloat()
-                    val iconWidth = (ANCHOR * winH / winW)
+                    val iconWidth = (ANCHOR * winH / winW).toFloat()
                     val iconLeft = ((1.0 + column - iconWidth) * .5).coerceIn(0.0, 1.0)
 
                     val shape = synchronized(st) {
