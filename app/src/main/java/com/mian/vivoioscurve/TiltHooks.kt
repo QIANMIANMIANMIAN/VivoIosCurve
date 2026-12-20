@@ -236,7 +236,7 @@ object TiltHooks {
                     val row = ((objCenterY - centerY) * 2.0 / winH / remaining).coerceIn(-1.0, 1.0).toFloat()
                     val column = ((objCenterX - centerX) * 2.0 / winW / remaining).coerceIn(-1.0, 1.0).toFloat()
                     val iconWidth = (ANCHOR * winH / winW).toFloat()
-                    val iconLeft = ((1.0 + column - iconWidth) * .5).coerceIn(0.0, 1.0)
+                    val iconLeft = ((1.0 + column - iconWidth) * .5).coerceIn(0.0, 1.0).toFloat()
 
                     val shape = synchronized(st) {
                         genieShape(motion, now, row, iconLeft, intensity, gain)
