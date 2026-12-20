@@ -170,20 +170,26 @@ object TiltHooks {
                         st.lastGain = 0f
                         st.fromGain = 0f
                     }
-                    var m = st.motion
-                    if (m == null || m.isDone(now) || (scaleProgress > st.lastProgress + .08f && !m.opening) ||
-                        (scaleProgress < st.lastProgress - .08f && m.opening)) {
-                        // start a new transition; inherit the previous gain for a short blend
-                        val movingUp = scaleProgress > st.lastProgress
-                        val flipping = m != null && !m.isDone(now) && m.opening != movingUp
+                    // When to start a new transition. FlexMotion only registers a new
+                    // animation when the launcher starts one (a new leash / a new id), not
+                    // when the progress number wiggles. Restarting on a scale delta made
+                    // every transition restart after ~3 frames, so opening barely tilted.
+                    val gap = st.lastAt != 0L && now - st.lastAt > 90_000_000L
+                    val movingUp = scaleProgress > st.lastProgress + .02f
+                    val movingDown = scaleProgress < st.lastProgress - .02f
+                    val directionFlipped = st.motion != null && !st.motion!!.isDone(now) &&
+                        ((movingUp && !st.motion!!.opening) || (movingDown && st.motion!!.opening))
+                    val finished = st.motion == null
+                    val over = st.motion != null && st.motion!!.isDone(now)
+                    if (finished || gap || directionFlipped) {
+                        val flipping = directionFlipped
                         st.fromGain = if (flipping) st.lastGain else 0f
                         st.blendStart = if (flipping) now else 0L
-                        // direction: fall back to scale movement if we have no history
                         val opening = when {
                             st.motion == null -> scaleProgress < 0.5f
-                            scaleProgress > st.lastProgress + .01f -> true
-                            scaleProgress < st.lastProgress - .01f -> false
-                            else -> st.opening
+                            flipping -> movingUp
+                            gap -> scaleProgress < 0.5f
+                            else -> st.motion!!.opening
                         }
                         st.motion = SpringMotion(
                             opening = opening,
@@ -195,11 +201,10 @@ object TiltHooks {
                         )
                         st.opening = opening
                         st.startedAt = now
-                        m = st.motion
                     }
                     st.lastProgress = scaleProgress
                     st.lastAt = now
-                    val motion = m!!
+                    val motion = st.motion!!
 
                     // evaluate the tilt curve for this frame
                     val tSec = (now - motion.startNs) * 1e-9f
