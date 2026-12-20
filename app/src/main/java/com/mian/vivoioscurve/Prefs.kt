@@ -19,9 +19,11 @@ object Prefs {
     const val KEY_DAMPING = "damping"            // custom damping (percent, 40..140)
     const val KEY_RESPONSE = "response"          // custom response ms (140..800)
     const val KEY_TILT_ENABLED = "tilt_enabled"
-    const val KEY_TILT_ANGLE = "tilt_angle"      // 0..20 degrees
-    const val KEY_TILT_DEPTH = "tilt_depth"      // 400..2000 px
+    const val KEY_TILT_ANGLE = "tilt_angle"      // 0..15 degrees
+    const val KEY_TILT_DEPTH = "tilt_depth"      // 100..600 = 1.00..6.00 window heights
     const val KEY_TILT_FORCE_JAVA = "tilt_force_java"
+    const val KEY_DIAG_ENABLED = "diag_enabled"
+    const val KEY_DIAG_CLEAR = "diag_clear"
 
     class Data(val context: Context) {
         val prefs: SharedPreferences = context.getSharedPreferences("vios_curve", Context.MODE_PRIVATE)
@@ -37,8 +39,8 @@ object Prefs {
 
         fun getTiltEnabled() = prefs.getBoolean(KEY_TILT_ENABLED, true)
         fun setTiltEnabled(v: Boolean) = prefs.edit().putBoolean(KEY_TILT_ENABLED, v).apply()
-        fun getTiltAngle() = prefs.getInt(KEY_TILT_ANGLE, 9).coerceIn(0, 20)
-        fun getTiltDepth() = prefs.getInt(KEY_TILT_DEPTH, 900).coerceIn(400, 2000)
+        fun getTiltAngle() = prefs.getInt(KEY_TILT_ANGLE, 5).coerceIn(0, 15)
+        fun getTiltDepth() = prefs.getInt(KEY_TILT_DEPTH, 250).coerceIn(100, 600)
         fun getTiltForceJava() = prefs.getBoolean(KEY_TILT_FORCE_JAVA, true)
 
         fun spec(): SpringSpec {
@@ -62,7 +64,7 @@ object Prefs {
         fun tiltConfig(): TiltConfig = TiltConfig(
             enabled = getTiltEnabled(),
             angleDeg = getTiltAngle().toFloat(),
-            depth = getTiltDepth().toFloat(),
+            depthFactor = getTiltDepth() / 100f,
             forceJavaPath = getTiltForceJava(),
         )
     }
@@ -96,8 +98,8 @@ object Prefs {
             scale = prefs.getInt(KEY_SCALE, 100).coerceIn(50, 200) / 100f,
             tilt = TiltConfig(
                 enabled = prefs.getBoolean(KEY_TILT_ENABLED, true),
-                angleDeg = prefs.getInt(KEY_TILT_ANGLE, 9).coerceIn(0, 20).toFloat(),
-                depth = prefs.getInt(KEY_TILT_DEPTH, 900).coerceIn(400, 2000).toFloat(),
+                angleDeg = prefs.getInt(KEY_TILT_ANGLE, 5).coerceIn(0, 15).toFloat(),
+                depthFactor = prefs.getInt(KEY_TILT_DEPTH, 250).coerceIn(100, 600) / 100f,
                 forceJavaPath = prefs.getBoolean(KEY_TILT_FORCE_JAVA, true),
             ),
         )

@@ -27,6 +27,9 @@ class XposedEntry : XposedModule() {
 
     private var classLoader: ClassLoader? = null
 
+    private var appContext: android.content.Context? = null
+    private var lastClearSeq: Int = 0
+
     private val pollHandler = Handler(Looper.getMainLooper())
     private val pollTask = object : Runnable {
         override fun run() {
@@ -38,7 +41,9 @@ class XposedEntry : XposedModule() {
     override fun onPackageLoaded(param: XposedModuleInterface.PackageLoadedParam) {
         if (param.packageName != LAUNCHER_PACKAGE) return
         classLoader = param.defaultClassLoader
+        appContext = findAppContext()
         logInfo("loaded in ${param.packageName} first=${param.isFirstPackage}")
+        Diag.log(this, "entry", "loaded in ${param.packageName} api=${apiVersion}")
         refreshConfig()
         installHooks(param.defaultClassLoader)
         if (started.compareAndSet(false, true)) {
@@ -48,11 +53,31 @@ class XposedEntry : XposedModule() {
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
         if (param.packageName != LAUNCHER_PACKAGE) return
+        if (appContext == null) appContext = findAppContext()
         if (!installed.get()) installHooks(param.classLoader)
     }
 
     override fun onHotReloaded(param: XposedModuleInterface.HotReloadedParam) {
         param.oldHookHandles.forEach { runCatching { it.unhook() } }
+    }
+
+    /** Best effort: get the launcher's Application context for sending broadcasts. */
+    private fun findAppContext(): android.content.Context? {
+        runCatching {
+            val at = Class.forName("android.app.ActivityThread")
+            val cur = at.getDeclaredMethod("currentActivityThread").invoke(null) ?: return@runCatching
+            val m = at.getDeclaredMethod("getApplication")
+            m.isAccessible = true
+            val app = m.invoke(cur) as? android.app.Application
+            if (app != null) return app.applicationContext
+        }
+        runCatching {
+            val at = Class.forName("android.app.ActivityThread")
+            val m = at.getDeclaredMethod("currentApplication")
+            val app = m.invoke(null) as? android.app.Application
+            if (app != null) return app.applicationContext
+        }
+        return null
     }
 
     private fun refreshConfig() {
@@ -61,8 +86,19 @@ class XposedEntry : XposedModule() {
             val cfg = Prefs.fromRemote(prefs)
             if (cfg != config) {
                 logInfo("config $config -> $cfg")
+                Diag.log(this, "config", "cfg tilt=${cfg.tilt}")
             }
             config = cfg
+            runCatching {
+                Diag.enabled = prefs?.getBoolean(Prefs.KEY_DIAG_ENABLED, true) ?: true
+                val clearSeq = prefs?.getInt(Prefs.KEY_DIAG_CLEAR, 0) ?: 0
+                if (clearSeq != lastClearSeq) {
+                    lastClearSeq = clearSeq
+                    Diag.clear()
+                    Diag.log(this, "diag", "log cleared (seq=$clearSeq)")
+                }
+            }
+            Diag.flush(appContext)
         }
     }
 
@@ -82,6 +118,10 @@ class XposedEntry : XposedModule() {
 
     internal fun logError(msg: String) {
         runCatching { log(6, TAG, msg) }
+    }
+
+    internal fun rawLog(priority: Int, tag: String, msg: String) {
+        runCatching { log(priority, tag, msg) }
     }
 
     companion object {

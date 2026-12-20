@@ -2,8 +2,13 @@
 package com.mian.vivoioscurve
 
 import android.app.Activity
+import android.content.ContentValues
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.Toast
+import java.io.File
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -41,6 +46,9 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
     private lateinit var tiltDepthSeek: SeekBar
     private lateinit var tiltAngleLabel: TextView
     private lateinit var tiltDepthLabel: TextView
+    private lateinit var diagSwitch: Switch
+    private lateinit var diagText: TextView
+    private lateinit var diagStatus: TextView
     private val customRow = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
@@ -138,15 +146,58 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         }
         root.addView(tiltJavaSwitch)
         tiltAngleLabel = label(); root.addView(tiltAngleLabel)
-        tiltAngleSeek = seek(0, 20, prefs.getInt(Prefs.KEY_TILT_ANGLE, 9)) { v ->
+        tiltAngleSeek = seek(0, 15, prefs.getInt(Prefs.KEY_TILT_ANGLE, 5)) { v ->
             prefs.edit().putInt(Prefs.KEY_TILT_ANGLE, v).apply(); updateLabels(); push()
         }
         root.addView(tiltAngleSeek)
         tiltDepthLabel = label(); root.addView(tiltDepthLabel)
-        tiltDepthSeek = seek(400, 2000, prefs.getInt(Prefs.KEY_TILT_DEPTH, 900)) { v ->
+        tiltDepthSeek = seek(100, 600, prefs.getInt(Prefs.KEY_TILT_DEPTH, 250)) { v ->
             prefs.edit().putInt(Prefs.KEY_TILT_DEPTH, v).apply(); updateLabels(); push()
         }
         root.addView(tiltDepthSeek)
+
+        root.addView(section("诊断日志"))
+        diagSwitch = Switch(this).apply {
+            text = "记录诊断日志（launcher 进程）"
+            isChecked = prefs.getBoolean(Prefs.KEY_DIAG_ENABLED, true)
+            setOnCheckedChangeListener { _, v ->
+                prefs.edit().putBoolean(Prefs.KEY_DIAG_ENABLED, v).apply(); push()
+            }
+        }
+        root.addView(diagSwitch)
+        diagStatus = TextView(this).apply {
+            textSize = 12f
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        root.addView(diagStatus)
+
+        val diagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        diagRow.addView(Button(this).apply {
+            text = "清空日志"
+            setOnClickListener {
+                File(filesDir, "diag.log").delete()
+                prefs.edit().putInt(Prefs.KEY_DIAG_CLEAR, prefs.getInt(Prefs.KEY_DIAG_CLEAR, 0) + 1).apply()
+                push()
+                refreshDiag()
+            }
+        })
+        diagRow.addView(Button(this).apply {
+            text = "导出日志"
+            setOnClickListener { exportDiag() }
+        })
+        root.addView(diagRow)
+
+        diagText = TextView(this).apply {
+            textSize = 11f
+            setTextIsSelectable(true)
+            setPadding(0, dp(4), 0, dp(4))
+            text = "（暂无日志，回桌面滑动几次后点刷新）"
+        }
+        root.addView(diagText)
+        root.addView(Button(this).apply {
+            text = "刷新日志"
+            setOnClickListener { refreshDiag() }
+        })
 
         root.addView(Button(this).apply {
             text = "恢复默认"
@@ -160,8 +211,8 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
                     .putInt(Prefs.KEY_STRENGTH, 100)
                     .putInt(Prefs.KEY_SCALE, 100)
                     .putBoolean(Prefs.KEY_TILT_ENABLED, true)
-                    .putInt(Prefs.KEY_TILT_ANGLE, 9)
-                    .putInt(Prefs.KEY_TILT_DEPTH, 900)
+                    .putInt(Prefs.KEY_TILT_ANGLE, 5)
+                    .putInt(Prefs.KEY_TILT_DEPTH, 250)
                     .putBoolean(Prefs.KEY_TILT_FORCE_JAVA, true)
                     .apply()
                 reloadUi(); push()
@@ -182,8 +233,63 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         push()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::diagText.isInitialized) refreshDiag()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+    }
+
+    private fun diagFile() = File(filesDir, "diag.log")
+
+    private fun refreshDiag() {
+        val f = diagFile()
+        if (!f.exists()) {
+            diagStatus.text = "日志文件：空"
+            diagText.text = "（暂无日志）"
+            return
+        }
+        val lines = runCatching { f.readLines() }.getOrDefault(emptyList())
+        diagStatus.text = "日志文件：${f.length()} 字节 / ${lines.size} 行（仅显示最后 60 行）"
+        diagText.text = if (lines.isEmpty()) "（暂无日志）" else lines.takeLast(60).joinToString("\n")
+    }
+
+    private fun exportDiag() {
+        val f = diagFile()
+        if (!f.exists()) {
+            diagStatus.text = "没有可导出的日志"
+            return
+        }
+        val name = "VivoIosCurve-log-${System.currentTimeMillis() / 1000}.txt"
+        val content = f.readText()
+        var where = ""
+        runCatching {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DSH-Go")
+            if (!dir.exists()) dir.mkdirs()
+            val out = File(dir, name)
+            out.writeText(content)
+            where = out.absolutePath
+        }.onFailure {
+            runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "Download/DSH-Go")
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
+                    where = "Download/DSH-Go/$name"
+                }
+            }.onFailure { where = "" }
+        }
+        if (where.isEmpty()) {
+            where = File(getExternalFilesDir(null), name).also { it.writeText(content) }.absolutePath
+        }
+        diagStatus.text = "已导出到：$where"
+        Toast.makeText(this, "日志已导出：$where", Toast.LENGTH_LONG).show()
     }
 
     private fun reloadUi() {
@@ -199,9 +305,11 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         }
         tiltSwitch.isChecked = prefs.getBoolean(Prefs.KEY_TILT_ENABLED, true)
         tiltJavaSwitch.isChecked = prefs.getBoolean(Prefs.KEY_TILT_FORCE_JAVA, true)
-        tiltAngleSeek.progress = prefs.getInt(Prefs.KEY_TILT_ANGLE, 9).coerceIn(0, 20)
-        tiltDepthSeek.progress = (prefs.getInt(Prefs.KEY_TILT_DEPTH, 900) - 400).coerceIn(0, 1600)
+        tiltAngleSeek.progress = prefs.getInt(Prefs.KEY_TILT_ANGLE, 5).coerceIn(0, 15)
+        tiltDepthSeek.progress = (prefs.getInt(Prefs.KEY_TILT_DEPTH, 250) - 100).coerceIn(0, 500)
+        diagSwitch.isChecked = prefs.getBoolean(Prefs.KEY_DIAG_ENABLED, true)
         updateLabels()
+        refreshDiag()
     }
 
     private fun updateLabels() {
@@ -210,7 +318,7 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         strengthLabel.text = "曲线强度  ${strengthSeek.progress}%"
         scaleLabel.text = "速度倍率  ${scaleSeek.progress + 50}%"
         tiltAngleLabel.text = "倾斜角度  ${tiltAngleSeek.progress}°"
-        tiltDepthLabel.text = "透视深度  ${tiltDepthSeek.progress + 400} px（越小越强）"
+        tiltDepthLabel.text = "透视距离  ${"%.1f".format((tiltDepthSeek.progress + 100) / 100f)} 倍窗口高（越大越弱）"
     }
 
     private fun push() {
@@ -226,9 +334,11 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
                 .putInt(Prefs.KEY_STRENGTH, prefs.getInt(Prefs.KEY_STRENGTH, 100))
                 .putInt(Prefs.KEY_SCALE, prefs.getInt(Prefs.KEY_SCALE, 100))
                 .putBoolean(Prefs.KEY_TILT_ENABLED, prefs.getBoolean(Prefs.KEY_TILT_ENABLED, true))
-                .putInt(Prefs.KEY_TILT_ANGLE, prefs.getInt(Prefs.KEY_TILT_ANGLE, 9))
-                .putInt(Prefs.KEY_TILT_DEPTH, prefs.getInt(Prefs.KEY_TILT_DEPTH, 900))
+                .putInt(Prefs.KEY_TILT_ANGLE, prefs.getInt(Prefs.KEY_TILT_ANGLE, 5))
+                .putInt(Prefs.KEY_TILT_DEPTH, prefs.getInt(Prefs.KEY_TILT_DEPTH, 250))
                 .putBoolean(Prefs.KEY_TILT_FORCE_JAVA, prefs.getBoolean(Prefs.KEY_TILT_FORCE_JAVA, true))
+                .putBoolean(Prefs.KEY_DIAG_ENABLED, prefs.getBoolean(Prefs.KEY_DIAG_ENABLED, true))
+                .putInt(Prefs.KEY_DIAG_CLEAR, prefs.getInt(Prefs.KEY_DIAG_CLEAR, 0))
                 .apply()
         }
     }

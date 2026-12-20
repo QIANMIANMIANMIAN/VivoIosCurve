@@ -20,6 +20,14 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".DiagReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.mian.vivoioscurve.LOG" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="io.github.libxposed.service.XposedProvider"
             android:authorities="${applicationId}.XposedService"
