@@ -123,7 +123,7 @@ object TiltHooks {
                     st.lastScale = scale
 
                     val progress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
-                    val minimized = 1.0 - progress
+                    val minimized = (1.0 - progress).toDouble()
                     val remaining = (1f - scale).coerceAtLeast(.20f)
                     val centerX = crop.left + winW * .5f
                     val centerY = crop.top + winH * .5f

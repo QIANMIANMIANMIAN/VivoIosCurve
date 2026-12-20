@@ -24,7 +24,7 @@ data class TiltConfig(
 /**
  * One spring-damper axis (second-order ODE), identical to ONextBox's `Axis`.
  */
-internal class GenieAxis {
+class GenieAxis {
     var position = 0.0
         private set
     var velocity = 0.0
@@ -65,7 +65,7 @@ internal class GenieAxis {
  * The deformation parameters written by ONextBox's `LauncherIosDeformation`.
  * All values are normalised to the window frame.
  */
-internal data class GenieShape(
+data class GenieShape(
     val topOffset: Float,
     val bottomOffset: Float,
     val topWidth: Float,
@@ -136,7 +136,7 @@ internal data class GenieShape(
  * Ported ONextBox `LauncherIosGenieMotion`: three spring rows follow the measured
  * minimisation with staggered response, producing the top/bottom offsets and widths.
  */
-internal class GenieMotion {
+class GenieMotion {
     private val bounds = GenieAxis()
     private val rows = Array(3) { GenieAxis() }
     private var lastFrame = 0L
