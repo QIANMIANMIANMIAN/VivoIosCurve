@@ -111,6 +111,9 @@ class XposedEntry : XposedModule() {
         runCatching { TiltHooks.install(this, cl) }
             .onSuccess { logInfo("tilt hooks installed") }
             .onFailure { logError("tilt hooks failed: $it") }
+        runCatching { SfHooks.install(this, cl) }
+            .onSuccess { logInfo("sf hooks installed") }
+            .onFailure { logError("sf hooks failed: $it") }
     }
 
     internal fun logInfo(msg: String) {
