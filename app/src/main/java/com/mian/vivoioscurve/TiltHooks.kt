@@ -28,7 +28,7 @@ object TiltHooks {
     private const val T_SF_HELPER = "com.android.quickstep.VivoSfAnimaHelper"
 
     private val reentrant = ThreadLocal<Boolean>()
-    private val tilted = WeakHashMap<Any, Boolean>()
+    private val tilted = java.util.Collections.synchronizedMap(HashMap<String, Boolean>())
 
     private val ASKIP = arrayOf(
         "Wallpaper", "StatusBar", "NavigationBar", "InputConsumer",
@@ -48,7 +48,11 @@ object TiltHooks {
         var lastAt = 0L
     }
 
-    private val states = WeakHashMap<Any, SurfaceState>()
+    /** Keyed by the surface's name (stable across compat wrappers), not the object identity. */
+    private val states = java.util.Collections.synchronizedMap(HashMap<String, SurfaceState>())
+
+    private fun keyOf(sc: Any, name: String?): String =
+        name ?: "id:" + System.identityHashCode(sc)
 
     fun install(entry: XposedEntry, cl: ClassLoader) {
         installTilt(entry, cl)
@@ -115,9 +119,8 @@ object TiltHooks {
                     if (!scale.isFinite()) return@runCatching
 
                     val now = System.nanoTime()
-                    val st = synchronized(states) {
-                        states[sc] ?: SurfaceState().also { states[sc] = it }
-                    }
+                    val key = keyOf(sc, name)
+                    val st = states.getOrPut(key) { SurfaceState() }
                     val opening = if (st.lastScale == 0f) false else scale > st.lastScale
                     st.opening = opening
                     st.lastScale = scale
@@ -138,7 +141,7 @@ object TiltHooks {
                         .coerceIn(0f, 2.5f)
                     val damping = 1.0
 
-                    val preserve = now - st.lastAt < 250_000_000L
+                    val preserve = st.lastAt != 0L && now - st.lastAt < 400_000_000L
                     st.lastAt = now
                     val shape = synchronized(st) {
                         st.motion.update(minimized, iconLeft, iconWidth, row, intensity.toDouble(),
@@ -161,13 +164,13 @@ object TiltHooks {
                             setMatrix4.invoke(realTx, sc, out[0], out[3], out[1], out[4])
                             setPos.invoke(realTx, sc, out[2], out[5])
                             setPersp.invoke(realTx, sc, out[6], out[7])
-                            synchronized(tilted) { tilted[sc] = true }
+                            synchronized(tilted) { tilted[key] = true }
                             if (Diag.allow("applied", 300)) {
                                 Diag.log(entry, "render", "applied t=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.5f,%.5f]".format(
                                     out[0], out[3], out[1], out[4], out[2], out[5], out[6], out[7]))
                             }
                         } else {
-                            val was = synchronized(tilted) { tilted.remove(sc) } != null
+                            val was = synchronized(tilted) { tilted.remove(key) } != null
                             if (was) {
                                 setPersp.invoke(realTx, sc, 0f, 0f)
                                 if (Diag.allow("reset", 300)) Diag.log(entry, "render", "perspective reset")
