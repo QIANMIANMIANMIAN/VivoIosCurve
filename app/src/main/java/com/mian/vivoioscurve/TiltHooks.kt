@@ -43,9 +43,10 @@ object TiltHooks {
 
     private class SurfaceState {
         val motion = GenieMotion()
-        var smooth = Float.NaN
-        var dirAnchor = Float.NaN
-        var opening = false
+        var lastValue = Float.NaN
+        var opening = true
+        var upVotes = 0
+        var downVotes = 0
         var lastAt = 0L
     }
 
@@ -147,19 +148,19 @@ object TiltHooks {
                     minimizedF = minimizedF.coerceIn(0f, 1f)
                     val progress = 1f - minimizedF
 
-                    // Smooth it and only flip direction after the smoothed value has moved 0.03
-                    // past the last anchor, so one noisy frame cannot reset the spring.
-                    st.smooth = if (st.smooth.isNaN()) minimizedF else st.smooth * 0.6f + minimizedF * 0.4f
-                    if (st.dirAnchor.isNaN()) {
-                        st.dirAnchor = st.smooth
-                        st.opening = true
-                    } else if (st.smooth < st.dirAnchor - 0.03f) {
-                        st.opening = true
-                        st.dirAnchor = st.smooth
-                    } else if (st.smooth > st.dirAnchor + 0.03f) {
-                        st.opening = false
-                        st.dirAnchor = st.smooth
+                    // The launcher writes this field from two different call sites and the
+                    // value alternates between them (e.g. 1.00 -> 0.39 -> 1.00 -> 0.05 ...).
+                    // A single-frame comparison flips `opening` every frame and resets the
+                    // spring, which is why the effect came and went. Require three
+                    // consecutive frames moving the same way before changing direction.
+                    if (!st.lastValue.isNaN()) {
+                        val delta = minimizedF - st.lastValue
+                        if (delta > 0.02f) { st.upVotes++; st.downVotes = 0 }
+                        else if (delta < -0.02f) { st.downVotes++; st.upVotes = 0 }
+                        if (st.upVotes >= 3) { st.opening = false; st.upVotes = 0 }
+                        if (st.downVotes >= 3) { st.opening = true; st.downVotes = 0 }
                     }
+                    st.lastValue = minimizedF
                     val opening = st.opening
                     val minimized = minimizedF.toDouble()
                     val remaining = (1f - scale).coerceAtLeast(.20f)
@@ -185,8 +186,8 @@ object TiltHooks {
 
                     if (Diag.allow("render", 200)) {
                         Diag.log(entry, "render",
-                            "l s=%.3f prog=%.2f open=%s row=%.2f col=%.2f shape=%s name=%s".format(
-                                scale, progress, opening, row, column,
+                            "l g=%.2f s=%.3f prog=%.2f open=%s row=%.2f col=%.2f shape=%s name=%s".format(
+                                minimizedF, scale, progress, opening, row, column,
                                 if (shape == null) "null" else "top=%.3f bot=%.3f tw=%.3f bw=%.3f".format(
                                     shape.topOffset, shape.bottomOffset, shape.topWidth, shape.bottomWidth),
                                 name))
