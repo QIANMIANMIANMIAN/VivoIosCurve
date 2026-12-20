@@ -146,6 +146,17 @@ class GenieMotion {
     private var nominalOpening = false
     private var lastShape: GenieShape? = null
 
+    fun reset() {
+        lastFrame = 0L
+        lastTarget = Double.NaN
+        lastMeasured = Double.NaN
+        directionAnchor = Double.NaN
+        nominalOpening = false
+        lastShape = null
+        bounds.reset(0.0)
+        rows.forEach { it.reset(0.0) }
+    }
+
     fun rebaseClock(frameTime: Long) {
         if (lastFrame != 0L && frameTime > lastFrame) lastFrame = frameTime
     }

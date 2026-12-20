@@ -171,13 +171,27 @@ object TiltHooks {
                         .coerceIn(0f, 1.6f)
                     val damping = 1.0
 
+                    // New animation = the leash surface changed (new key) or the progress jumped
+                    // back toward the far end after having been at 1.0.
                     val preserve = st.lastAt != 0L && now - st.lastAt < 400_000_000L
+                    if (st.lastAt != 0L && now - st.lastAt > 900_000_000L) {
+                        st.motion.reset()
+                        st.lastValue = Float.NaN
+                        st.upVotes = 0
+                        st.downVotes = 0
+                    }
                     st.lastAt = now
                     val shape = synchronized(st) {
                         st.motion.update(minimized, iconLeft, iconWidth, row, intensity.toDouble(),
                             opening, OPEN_RESPONSE, CLOSE_RESPONSE, damping, now, preserveState = preserve)
                     }?.settleAtFullscreen(minimized)
 
+                    if (Diag.allow("frame", 60)) {
+                        Diag.log(entry, "f", "f prog=%.2f open=%s shape=%s".format(
+                            progress, opening,
+                            if (shape == null) "null" else "%.3f/%.3f/%.3f/%.3f".format(
+                                shape.topOffset, shape.bottomOffset, shape.topWidth, shape.bottomWidth)))
+                    }
                     if (Diag.allow("render", 200)) {
                         Diag.log(entry, "render",
                             "l g=%.2f s=%.3f prog=%.2f open=%s row=%.2f col=%.2f shape=%s name=%s".format(
