@@ -170,34 +170,35 @@ object TiltHooks {
                         st.lastGain = 0f
                         st.fromGain = 0f
                     }
-                    // When to start a new transition. FlexMotion only registers a new
-                    // animation when the launcher starts one (a new leash / a new id), not
-                    // when the progress number wiggles. Restarting on a scale delta made
-                    // every transition restart after ~3 frames, so opening barely tilted.
+                    val hasPrev = st.lastProgress >= 0f
                     val gap = st.lastAt != 0L && now - st.lastAt > 90_000_000L
-                    val movingUp = scaleProgress > st.lastProgress + .02f
-                    val movingDown = scaleProgress < st.lastProgress - .02f
-                    val directionFlipped = st.motion != null && !st.motion!!.isDone(now) &&
-                        ((movingUp && !st.motion!!.opening) || (movingDown && st.motion!!.opening))
-                    val finished = st.motion == null
-                    val over = st.motion != null && st.motion!!.isDone(now)
-                    if (finished || gap || directionFlipped) {
+                    val delta = if (hasPrev) scaleProgress - st.lastProgress else 0f
+                    val movingUp = delta > .02f
+                    val movingDown = delta < -.02f
+                    val cur = st.motion
+                    val directionFlipped = cur != null && !cur.isDone(now) &&
+                        ((movingUp && !cur.opening) || (movingDown && cur.opening))
+
+                    if (cur == null) {
+                        // First frame of a new transition. When we have a previous frame the
+                        // scale movement tells the direction (opening grows, closing shrinks);
+                        // otherwise fall back to where the window started.
+                        val opening = if (hasPrev && !gap) scaleProgress > st.lastProgress
+                            else scaleProgress < 0.5f
+                        st.motion = SpringMotion(
+                            opening = opening, damping = springDamping, response = springResponse,
+                            grid = gridNow, pace = t.pace, startNs = now,
+                        )
+                        st.opening = opening
+                        st.startedAt = now
+                    } else if (gap || directionFlipped) {
                         val flipping = directionFlipped
                         st.fromGain = if (flipping) st.lastGain else 0f
                         st.blendStart = if (flipping) now else 0L
-                        val opening = when {
-                            st.motion == null -> scaleProgress < 0.5f
-                            flipping -> movingUp
-                            gap -> scaleProgress < 0.5f
-                            else -> st.motion!!.opening
-                        }
+                        val opening = if (flipping) movingUp else (if (gap) scaleProgress < 0.5f else cur.opening)
                         st.motion = SpringMotion(
-                            opening = opening,
-                            damping = springDamping,
-                            response = springResponse,
-                            grid = gridNow,
-                            pace = t.pace,
-                            startNs = now,
+                            opening = opening, damping = springDamping, response = springResponse,
+                            grid = gridNow, pace = t.pace, startNs = now,
                         )
                         st.opening = opening
                         st.startedAt = now
@@ -331,10 +332,14 @@ object TiltHooks {
         val b = if (open) 1f - main else main
         val amount = row.coerceIn(-1f, 1f).let { if (it < 0f) .75f * it else it }
         val dir = if (open) -1f else 1f
+        // A base stagger keeps the deformation visible even when the icon sits at the
+        // vertical centre (row = 0 would otherwise make all three rows identical and
+        // shape = null, which is what the log showed: gain 0.96 but shape=null).
         val rows = FloatArray(3) { index ->
             val r = index * .5f
             val w = if (amount >= 0f) kotlin.math.sqrt(r) else 1f - kotlin.math.sqrt(1f - r)
-            val rel = (1f + .5f * amount * dir * (1f - 2f * w)).coerceIn(.3f, 3f)
+            val relative = 1f + .5f * amount * dir * (1f - 2f * w) + (index - 1) * .22f * dir
+            val rel = relative.coerceIn(.3f, 3f)
             val pi = SpringClock.progress(clock, motion.damping,
                 (motion.response * rel).coerceIn(.02f, 2f))
             if (open) 1f - pi else pi
