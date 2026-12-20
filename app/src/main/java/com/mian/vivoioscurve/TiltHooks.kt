@@ -137,22 +137,14 @@ object TiltHooks {
                     val key = keyOf(sc, name)
                     val st = states.getOrPut(key) { SurfaceState() }
 
-                    // Field g is TransformParams.appToRecentsAnimProgress: 0 = app fullscreen,
-                    // 1 = home/recents, i.e. it IS ONextBox's "minimized". (Reading it as a
-                    // progress and subtracting from 1 inverted the model: shapes came out null
-                    // or huge at random, which is why the effect worked only sometimes.)
-                    var minimizedF = runCatching { fG.getFloat(f) }.getOrElse { Float.NaN }
-                    if (!minimizedF.isFinite() || minimizedF < 0f || minimizedF > 1f) {
-                        minimizedF = (1f - ((scale - ANCHOR) / (1f - ANCHOR))).coerceIn(0f, 1f)
-                    }
-                    minimizedF = minimizedF.coerceIn(0f, 1f)
-                    val progress = 1f - minimizedF
+                    // Progress from the window scale: continuous every frame, unlike field g
+                    // (appToRecentsAnimProgress), which jumps 1.00 -> 0.73 -> 0.48 -> 1.00.
+                    val gRaw = runCatching { fG.getFloat(f) }.getOrElse { Float.NaN }
+                    val progress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
+                    val minimizedF = 1f - progress
 
-                    // The launcher writes this field from two different call sites and the
-                    // value alternates between them (e.g. 1.00 -> 0.39 -> 1.00 -> 0.05 ...).
-                    // A single-frame comparison flips `opening` every frame and resets the
-                    // spring, which is why the effect came and went. Require three
-                    // consecutive frames moving the same way before changing direction.
+                    // Direction: vote over three consecutive frames so one noisy frame cannot
+                    // flip it and reset the spring (that made the effect come and go).
                     if (!st.lastValue.isNaN()) {
                         val delta = minimizedF - st.lastValue
                         if (delta > 0.02f) { st.upVotes++; st.downVotes = 0 }
@@ -174,7 +166,7 @@ object TiltHooks {
                     val iconLeft = ((1.0 + column - iconWidth) * .5).coerceIn(0.0, 1.0)
 
                     val intensity = ((t.angleDeg / 12f) * (0.9f / t.depthFactor.coerceAtLeast(0.2f)))
-                        .coerceIn(0f, 2.5f)
+                        .coerceIn(0f, 1.6f)
                     val damping = 1.0
 
                     val preserve = st.lastAt != 0L && now - st.lastAt < 400_000_000L
@@ -187,7 +179,7 @@ object TiltHooks {
                     if (Diag.allow("render", 200)) {
                         Diag.log(entry, "render",
                             "l g=%.2f s=%.3f prog=%.2f open=%s row=%.2f col=%.2f shape=%s name=%s".format(
-                                minimizedF, scale, progress, opening, row, column,
+                                gRaw, scale, progress, opening, row, column,
                                 if (shape == null) "null" else "top=%.3f bot=%.3f tw=%.3f bw=%.3f".format(
                                     shape.topOffset, shape.bottomOffset, shape.topWidth, shape.bottomWidth),
                                 name))
