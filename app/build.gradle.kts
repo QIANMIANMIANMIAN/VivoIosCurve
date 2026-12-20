@@ -20,13 +20,23 @@ android {
         versionName = "1.0"
     }
 
+    signingConfigs {
+        create("stable") {
+            storeFile = rootProject.file("signing/vios.jks")
+            storePassword = "vios123456"
+            keyAlias = "vios"
+            keyPassword = "vios123456"
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("stable")
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("stable")
         }
     }
 
