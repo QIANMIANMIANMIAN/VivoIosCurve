@@ -290,6 +290,10 @@ object TiltHooks {
                     } finally {
                         reentrant.remove()
                     }
+                }.onFailure { e ->
+                    if (Diag.allow("err", 1000)) {
+                        Diag.log(entry, "err", "tilt frame failed: " + e.toString(), 6)
+                    }
                 }
                 result
             }
