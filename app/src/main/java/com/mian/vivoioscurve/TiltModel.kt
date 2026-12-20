@@ -19,47 +19,9 @@ data class TiltConfig(
     val angleDeg: Float = 12f,       // 0..25 degrees, mapped to deformation intensity
     val depthFactor: Float = 0.9f,   // extra strength multiplier (0.9 = neutral)
     val forceJavaPath: Boolean = true,
+    /** FlexMotion-style pace knob: 0.5 = faster, 1.0 = reference, 1.7 = slower. */
+    val pace: Float = 1.0f,
 )
-
-/**
- * One spring-damper axis (second-order ODE), identical to ONextBox's `Axis`.
- */
-class GenieAxis {
-    var position = 0.0
-        private set
-    var velocity = 0.0
-        private set
-    private var nextVelocity = 0.0
-    val evaluatedVelocity get() = nextVelocity
-
-    fun evaluate(target: Double, frequency: Double, damping: Double, dt: Double): Double {
-        val displacement = position - target
-        if (damping == 1.0) {
-            val slope = velocity + frequency * displacement
-            val decay = exp(-frequency * dt)
-            nextVelocity = (velocity - frequency * slope * dt) * decay
-            return target + (displacement + slope * dt) * decay
-        }
-        val spread = sqrt(damping * damping - 1.0)
-        val slow = frequency * (spread - damping)
-        val fast = -frequency * (damping + spread)
-        val coefficient = (velocity - fast * displacement) / (slow - fast)
-        val slowTerm = coefficient * exp(slow * dt)
-        val fastTerm = (displacement - coefficient) * exp(fast * dt)
-        nextVelocity = slow * slowTerm + fast * fastTerm
-        return target + slowTerm + fastTerm
-    }
-
-    fun advance(target: Double, frequency: Double, damping: Double, dt: Double) {
-        position = evaluate(target, frequency, damping, dt)
-        velocity = nextVelocity
-    }
-
-    fun reset(value: Double) {
-        position = value
-        velocity = 0.0
-    }
-}
 
 /**
  * The deformation parameters written by ONextBox's `LauncherIosDeformation`.
@@ -133,144 +95,166 @@ data class GenieShape(
 }
 
 /**
- * Ported ONextBox `LauncherIosGenieMotion`: three spring rows follow the measured
- * minimisation with staggered response, producing the top/bottom offsets and widths.
+ * FlexMotion's analytical spring clock, ported 1:1 from native/flex.cpp.
+ *
+ *   progress(t, ζ, response)  - step response of a unit spring (frequency 2π/response)
+ *   crossing(p, ζ, response)  - time at which progress() first reaches p
+ *   envelope(p)               - legacy single-hump gain
+ *   turn(t, p, motion)        - the tilt gain curve: rises to a peak and settles to 0
+ *   gridClock(t, motion)      - per-icon-length retiming (outer icons settle later)
+ *   innerWeight(g)            - centre vs outer weighting used by the clock
  */
-class GenieMotion {
-    private val bounds = GenieAxis()
-    private val rows = Array(3) { GenieAxis() }
-    private var lastFrame = 0L
-    private var lastTarget = Double.NaN
-    private var lastMeasured = Double.NaN
-    private var directionAnchor = Double.NaN
-    private var nominalOpening = false
-    private var lastShape: GenieShape? = null
+object SpringClock {
+    private const val TAU = 6.2831853f
 
-    fun reset() {
-        lastFrame = 0L
-        lastTarget = Double.NaN
-        lastMeasured = Double.NaN
-        directionAnchor = Double.NaN
-        nominalOpening = false
-        lastShape = null
-        bounds.reset(0.0)
-        rows.forEach { it.reset(0.0) }
+    fun progress(time: Float, damping: Float, response: Float): Float {
+        val u = time * TAU / response
+        if (kotlin.math.abs(damping - 1f) < 0.001f) return 1f - (1f + u) * expNeg(u)
+        val q = kotlin.math.sqrt(kotlin.math.abs(1f - damping * damping))
+        if (damping < 1f) {
+            if (q * u >= 3.14159265f) return 1f
+            return 1f - expNeg(damping * u) * (kotlin.math.cos(q * u) + damping / q * kotlin.math.sin(q * u))
+        }
+        return 1f - ((damping + q) * expNeg((q - damping) * u) - (damping - q) * expNeg((-q - damping) * u)) / (2f * q)
     }
 
-    fun rebaseClock(frameTime: Long) {
-        if (lastFrame != 0L && frameTime > lastFrame) lastFrame = frameTime
+    private fun expNeg(x: Float): Float = kotlin.math.exp(-x)
+
+    fun crossing(target: Float, damping: Float, response: Float): Float {
+        var lo = 0f; var hi = 0.75f
+        repeat(16) {
+            val mid = (lo + hi) * 0.5f
+            if (progress(mid, damping, response) < target) lo = mid else hi = mid
+        }
+        return hi
     }
 
-    fun update(
-        minimized: Double, iconLeft: Double, iconWidth: Double, screenY: Double,
-        intensity: Double, opening: Boolean, openResponse: Double, closeResponse: Double,
-        damping: Double, frameTime: Long, preserveState: Boolean = false,
-    ): GenieShape? {
-        if (lastFrame != 0L && frameTime <= lastFrame) return lastShape
-        val fresh = lastFrame == 0L || (!preserveState && frameTime - lastFrame > 250_000_000L)
-        val dt = if (fresh) 1.0 / 120 else ((frameTime - lastFrame) * 1e-9).coerceIn(0.0, .05)
-        val target = targetForBounds(minimized, opening, fresh)
-        val duplicate = !fresh && target == lastTarget && minimized == lastMeasured && dt < .003
-        if (fresh) {
-            val start = if (abs(minimized - target) < .001) target else 1.0 - target
-            bounds.reset(start)
-            rows.forEach { it.reset(start) }
-        }
-        if (!duplicate) {
-            lastFrame = frameTime
-            lastTarget = target
-            lastMeasured = minimized
-            val frequency = 2 * Math.PI / if (target == 0.0) openResponse else closeResponse
-            val direction = if (target == 0.0) -1.0 else 1.0
-            val time = followBounds(minimized, target, direction, frequency, damping, dt, fresh)
-            bounds.advance(target, frequency, damping, time)
-            val amount = screenY.coerceIn(-1.0, 1.0).let { if (it < 0) .75 * it else it }
-            for (index in rows.indices) {
-                val row = index * .5
-                val weight = if (amount >= 0) sqrt(row) else 1.0 - sqrt(1.0 - row)
-                val relativeResponse = 1.0 + .5 * amount * direction * (1.0 - 2.0 * weight)
-                rows[index].advance(target, frequency / relativeResponse, damping, time)
-            }
-        }
-        lastShape = if (intensity > 0.0) project(iconLeft, iconWidth, intensity) else null
-        return lastShape
+    fun envelope(p: Float): Float {
+        val v = (p / .90f).coerceIn(0f, 1f)
+        val u = 4f * v * (1f - v)
+        return u * u * (2f - u * u)
     }
 
-    private fun targetForBounds(measured: Double, opening: Boolean, fresh: Boolean): Double {
-        // Only re-target when the direction actually changes and the last motion has
-        // settled. Re-targeting mid-flight throws away the accumulated spring state,
-        // which is what made the deformation flicker between shapes.
-        if (fresh) {
-            nominalOpening = opening
-            directionAnchor = measured
-            return if (opening) 0.0 else 1.0
+    fun innerWeight(g: Float): Float {
+        val u = ((g - .5f) / .35f).coerceIn(0f, 1f)
+        return 1f - u * u * (3f - 2f * u)
+    }
+}
+
+/**
+ * FlexMotion's Motion/clock model in Kotlin. Time is measured from the animation start
+ * (monotonic ns); everything else is the same maths as native/flex.cpp.
+ */
+class SpringMotion(
+    val opening: Boolean,
+    val damping: Float,
+    val response: Float,
+    grid: Float,
+    pace: Float = 1f,
+    val startNs: Long,
+) {
+    val grid: Float = grid.coerceIn(0f, 1f)
+    val pace: Float = pace.coerceIn(.35f, 3f)
+    val duration: Float = (1f / pace).coerceIn(.25f, 1f)
+    val pivot: Float = 1f
+    val rt: Float = 1.5f * pace
+    val peak: Float = SpringClock.crossing(.45f, damping, response)
+    val finish: Float = SpringClock.crossing(if (opening) .97f else .90f, damping, response)
+
+    fun elapsed(nowNs: Long): Float = ((nowNs - startNs) * 1e-9f).coerceAtLeast(0f)
+
+    /** FlexMotion's turn(t, p, m): tilt gain 0..1. */
+    fun turn(t: Float, p: Float): Float {
+        if (t <= 0f || t >= finish) return 0f
+        val gain = (2f * duration).coerceAtMost(1f)
+        if (!opening && t < peak) {
+            val u = t / peak
+            return gain * u * u * (3f - 2f * u)
         }
-        if (opening != nominalOpening && abs(bounds.position - lastTarget) > .02) {
-            // Still busy with the previous direction; ignore the flip for now.
-            return lastTarget
+        if (opening && t >= peak) {
+            val u = (t - peak) / (finish - peak).coerceAtLeast(.00001f)
+            val ramp = .18f
+            if (u < ramp) return gain * (1f - 1.30f * u * u / (ramp * (2f - .70f * ramp)))
+            val x = (1f - u) / (1f - ramp)
+            return gain * 2f * (1f - ramp) / (2f - .70f * ramp) * pow(x, 1.30f)
         }
-        if (opening != nominalOpening) {
-            nominalOpening = opening
-            directionAnchor = measured
-            return if (opening) 0.0 else 1.0
-        }
-        if (lastTarget == 0.0) {
-            directionAnchor = minOf(directionAnchor, measured)
-            if (measured - directionAnchor > .018 && measured > .025) {
-                directionAnchor = measured
-                return 1.0
-            }
-        } else {
-            directionAnchor = maxOf(directionAnchor, measured)
-            if (directionAnchor - measured > .018 && measured < .975) {
-                directionAnchor = measured
-                return 0.0
-            }
-        }
-        return lastTarget
+        if (duration < .5f) return 2f * duration * turnBase(t, p)
+        return turnBase(t, p)
     }
 
-    private fun followBounds(
-        measured: Double, target: Double, direction: Double, frequency: Double,
-        damping: Double, dt: Double, fresh: Boolean,
-    ): Double {
-        if (abs(measured - target) < .001 || bounds.velocity * direction < -.001) return dt
-        val distance = (measured - bounds.position) * direction
-        if (distance <= 0) return if (distance > -.02) 0.0 else dt
-        var high = if (fresh) 24 / frequency else maxOf(.1, dt * 4)
-        if ((bounds.evaluate(target, frequency, damping, high) - measured) * direction < 0) return dt
-        var low = 0.0
-        var time = dt.coerceIn(0.0, high)
-        repeat(8) {
-            val error = (bounds.evaluate(target, frequency, damping, time) - measured) * direction
-            if (abs(error) < .00008) return time
-            if (error < 0) low = time else high = time
-            val slope = bounds.evaluatedVelocity * direction
-            val candidate = if (slope > 0) time - error / slope else Double.NaN
-            time = if (candidate > low && candidate < high) candidate else (low + high) * .5
+    private fun turnBase(t: Float, p: Float): Float {
+        val x = (if (t < peak) t / peak.coerceAtLeast(.00001f)
+                 else (finish - t) / (finish - peak).coerceAtLeast(.00001f)).coerceIn(0f, 1f)
+        val ramp = .14f
+        val soft = (if (x < ramp) x * x / (2f * ramp)
+                    else if (x > 1f - ramp) 1f - ramp - (1f - x) * (1f - x) / (2f * ramp)
+                    else x - ramp * .5f) / (1f - ramp)
+        val blend = (2f * (1f - duration)).coerceIn(0f, 1f)
+        if (opening && t < peak) {
+            val slope = 1.75f - .65f * blend
+            return x * (slope + x * ((3f - 2f * slope) + (slope - 2f) * x))
         }
-        return time
+        var gain = (1f - blend) * SpringClock.envelope(p) + blend * soft
+        val edge = if (opening) p else .9f - p
+        if (!opening && edge >= 0f && edge < .28f) {
+            val r = 1f - edge / .28f
+            gain += .55f * blend * r * r * gain * (1f - gain)
+        }
+        return gain
     }
 
-    private fun project(iconLeft: Double, iconWidth: Double, intensity: Double): GenieShape? {
-        val b = bounds.position.coerceIn(0.0, 1.0)
-        val icon = (iconWidth / .4).coerceIn(.05, .95)
-        val scale = (1.0 - b + b * icon) / (1.0 - b + b * icon * .4)
-        val centerMinimized = rows[1].position
-        val topMinimized = rows[0].position
-        val bottomMinimized = rows[2].position
-        val pivot = (iconLeft.coerceIn(0.0, 1.0) - .5) * .6
-        val centerOffset = pivot * (centerMinimized - b)
-        val top = intensity * .3 * scale * (topMinimized - b)
-        val bottom = -intensity * .3 * scale * (bottomMinimized - b)
-        val topX = intensity * (centerOffset + scale * pivot * (topMinimized - centerMinimized))
-        val bottomX = intensity * (centerOffset + scale * pivot * (bottomMinimized - centerMinimized))
-        if (maxOf(abs(top), abs(bottom), abs(topX), abs(bottomX)) < .00002) return null
-        return GenieShape(top.toFloat(), bottom.toFloat(),
-            (1.0 - 2.0 * top).coerceAtLeast(.2).toFloat(),
-            (1.0 + 2.0 * bottom).coerceAtLeast(.2).toFloat(),
-            (.5 + topX).toFloat(), (.5 + bottomX).toFloat())
+    /** FlexMotion gridClock(t, m): stretches the return window for outer icons. */
+    fun gridClock(t: Float): Float {
+        if (!opening) {
+            val rise = maxOf(peak * pivot, minOf(.125f, maxOf(.085f, .52f * finish)))
+            return if (t < rise) peak * t / rise else peak + (t - rise) / rt.coerceAtLeast(.01f)
+        }
+        val start = minOf(peak * pivot, .60f * finish)
+        val speed = minOf(1f, rt / 3.4f)
+        var span = (finish - start) * (.04f + .96f * (1f - (1f - speed).let { it * it * it })) * (.92f + .08f * grid)
+        val edge = ((grid - .5f) * 2f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val advance = start * .22f * edge
+        var deadline = start + span
+        deadline += .55f * edge * speed * (finish - deadline)
+        val inner = SpringClock.innerWeight(grid)
+        deadline += span * .021f * inner
+        deadline = minOf(deadline, finish)
+        deadline -= (deadline - start) * .012f * grid
+        val s2 = start - advance - .06f * start * inner
+        span = deadline - s2
+        var tt = t
+        val mid = s2 + .5f * span
+        if (tt > mid) {
+            val room = maxOf(0f, SpringClock.crossing(.984f, damping, response) - finish)
+            val extra = span * minOf(.065f, room / maxOf(.00001f, finish))
+            val h = deadline - mid + extra
+            if (tt >= deadline + extra) return finish
+            val x = (tt - mid) / maxOf(1e-7f, h)
+            tt -= extra * x * x * (2f - x)
+        }
+        if (tt >= deadline) return finish
+        if (tt < s2) return peak * tt / maxOf(.000001f, s2)
+        val a = SpringClock.progress(s2, damping, response)
+        val b = SpringClock.progress(deadline, damping, response)
+        var u = if (b - a > 1e-5f) (SpringClock.progress(tt, damping, response) - a) / (b - a)
+                else (tt - s2) / maxOf(.000001f, span)
+        u = .8f * (tt - s2) / maxOf(.000001f, span) + .2f * u
+        return peak + (finish - peak) * u.coerceIn(0f, 1f)
     }
+
+    /** Progress value used for corner/droplet and scale compensation. */
+    fun progressAt(nowNs: Long): Float {
+        val t = elapsed(nowNs)
+        return SpringClock.progress(t, damping, response)
+    }
+
+    fun isDone(nowNs: Long): Boolean {
+        val t = elapsed(nowNs)
+        val phase = SpringClock.progress(gridClock(t), damping, response)
+        return opening ? progressAt(nowNs) >= .985f : phase >= .90f or t >= .75f
+    }
+
+    private fun pow(x: Float, y: Float): Float = kotlin.math.pow(x.toDouble(), y.toDouble()).toFloat()
 }
 
 object TiltMath {

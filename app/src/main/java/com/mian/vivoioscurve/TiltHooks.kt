@@ -3,7 +3,6 @@ package com.mian.vivoioscurve
 
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Method
-import java.util.WeakHashMap
 
 /**
  * Tilt / genie hooks for the vivo launcher (com.bbk.launcher2).
@@ -35,25 +34,31 @@ object TiltHooks {
         "ScreenDecor", "Dim Layer", "IconWindow", "FloatingIcon", "Splash",
     )
 
-    /** ONextBox's fixed response times (seconds) at speed = 100. */
-    private const val OPEN_RESPONSE = 0.24
-    private const val CLOSE_RESPONSE = 0.336
     /** Fallback anchor (icon height / window height) when unknown. */
     private const val ANCHOR = 0.065f
 
+    /**
+     * One live transition. Mirrors FlexMotion's Slot minus the parts vivo does not have:
+     *  - startedAt: monotonic start of the animation (used by the spring clock)
+     *  - motion: the SpringMotion for this transition (opening/closing, damping, response)
+     *  - from: previous tilt gain/pose for a short blend when the animation is interrupted
+     *  - grid: icon position weight (0 = centre, 1 = corner), retimes the return
+     */
     private class SurfaceState {
-        val motion = GenieMotion()
-        var lastValue = Float.NaN
+        var motion: SpringMotion? = null
+        var startedAt = 0L
+        var lastProgress = -1f
         var opening = true
-        var upVotes = 0
-        var downVotes = 0
         var lastAt = 0L
+        var grid = 0f
+        var fromGain = 0f
+        var blendStart = 0L
+        var lastGain = 0f
+        var idleFrames = 0
     }
 
     /** Keyed by the surface's name (stable across compat wrappers), not the object identity. */
     private val states = java.util.Collections.synchronizedMap(HashMap<String, SurfaceState>())
-
-    private val POINTER = Regex("@0x[0-9a-fA-F]+")
 
     /**
      * Surface names look like "Surface(name=Task=3145)/@0x741539d_pkg_transition-leash".
@@ -138,64 +143,115 @@ object TiltHooks {
                     val key = keyOf(sc, name)
                     val st = states.getOrPut(key) { SurfaceState() }
 
-                    // Progress from the window scale, which every frame advances smoothly.
-                    // Field g (appToRecentsAnimProgress) is written by the launcher but jumps
-                    // 1.00 -> 0.34 -> 1.00 mid-animation, so keep it for the log only.
+                    // ---- FlexMotion-style spring clock (native/flex.cpp) ----
+                    // Instead of trusting a single noisy field, the animation is timed from
+                    // its first frame and evaluated analytically. Opening and closing both
+                    // get a real tilt curve (peak then settle), which ONextBox's model
+                    // could not do on the opening side.
                     val gRaw = runCatching { fG.getFloat(f) }.getOrElse { Float.NaN }
-                    val progress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
-                    val minimizedF = 1f - progress
+                    val scaleProgress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
+                    val minimizedF = 1f - scaleProgress
 
-                    // Direction: vote over three consecutive frames so one noisy frame cannot
-                    // flip it and reset the spring (that made the effect come and go).
-                    if (!st.lastValue.isNaN()) {
-                        val delta = minimizedF - st.lastValue
-                        if (delta > 0.02f) { st.upVotes++; st.downVotes = 0 }
-                        else if (delta < -0.02f) { st.downVotes++; st.upVotes = 0 }
-                        if (st.upVotes >= 3) { st.opening = false; st.upVotes = 0 }
-                        if (st.downVotes >= 3) { st.opening = true; st.downVotes = 0 }
+                    // grid: how far from the screen centre the icon is (0 centre, 1 corner)
+                    // FlexMotion: gx = min(1, 2|dx|/w), gy = min(1, 2|dy|/h)
+                    val gx = minOf(1f, 2f * kotlin.math.abs(left + w * .5f - (crop.left + winW * .5f)) / winW)
+                    val gy = minOf(1f, 2f * kotlin.math.abs(top + h * .5f - (crop.top + winH * .5f)) / winH)
+                    val gridNow = (0.7f * maxOf(gx, gy) + 0.3f * kotlin.math.sqrt(0.5f * (gx * gx + gy * gy)))
+                        .coerceIn(0f, 1f)
+
+                    // Fallback damping/response when the launcher's own spring values are
+                    // unavailable: same defaults as the module's own curve config.
+                    val springDamping = entry.config.spec.damping.coerceIn(.2f, 1.6f)
+                    val springResponse = entry.config.spec.response.coerceIn(.05f, 1.2f)
+
+                    val idle = st.lastAt != 0L && now - st.lastAt > 700_000_000L
+                    if (idle) {
+                        st.motion = null
+                        st.lastGain = 0f
+                        st.fromGain = 0f
                     }
-                    st.lastValue = minimizedF
-                    val opening = st.opening
-                    val minimized = minimizedF.toDouble()
+                    var m = st.motion
+                    if (m == null || m.isDone(now) || (scaleProgress > st.lastProgress + .08f && !m.opening) ||
+                        (scaleProgress < st.lastProgress - .08f && m.opening)) {
+                        // start a new transition; inherit the previous gain for a short blend
+                        val movingUp = scaleProgress > st.lastProgress
+                        val flipping = m != null && !m.isDone(now) && m.opening != movingUp
+                        st.fromGain = if (flipping) st.lastGain else 0f
+                        st.blendStart = if (flipping) now else 0L
+                        // direction: fall back to scale movement if we have no history
+                        val opening = when {
+                            st.motion == null -> scaleProgress < 0.5f
+                            scaleProgress > st.lastProgress + .01f -> true
+                            scaleProgress < st.lastProgress - .01f -> false
+                            else -> st.opening
+                        }
+                        st.motion = SpringMotion(
+                            opening = opening,
+                            damping = springDamping,
+                            response = springResponse,
+                            grid = gridNow,
+                            pace = t.pace,
+                            startNs = now,
+                        )
+                        st.opening = opening
+                        st.startedAt = now
+                        m = st.motion
+                    }
+                    st.lastProgress = scaleProgress
+                    st.lastAt = now
+                    val motion = m!!
+
+                    // evaluate the tilt curve for this frame
+                    val tSec = (now - motion.startNs) * 1e-9f
+                    val clock = motion.gridClock(tSec)
+                    val phase = SpringClock.progress(clock, motion.damping, motion.response)
+                    var gain = motion.turn(clock, phase)
+                    gain = gain.coerceIn(-1.2f, 1.2f)
+
+                    // blend from previous pose on interruption (FlexMotion's 85ms blendStart)
+                    if (st.blendStart != 0L) {
+                        val u = ((now - st.blendStart) * 1e-9f / .085f).coerceIn(0f, 1f)
+                        val k = (1f - u) * (1f - u) * (1f + 2f * u)
+                        gain = gain + (st.fromGain - gain) * k
+                        if (u >= 1f) st.blendStart = 0L
+                    }
+                    st.lastGain = gain
+                    val opening = motion.opening
+                    val progress = phase
+                    val minimized = (1.0 - phase).toDouble()
+
+                    val intensity = ((t.angleDeg / 12f) * (0.9f / t.depthFactor.coerceAtLeast(0.2f)))
+                        .coerceIn(0f, 1.6f)
+
+                    // ---- geometry: ONextBox's genie homography, driven by the clock ----
+                    // The three "rows" are no longer integrated springs (that is why the
+                    // opening side died out). They are the same analytic spring clock
+                    // sampled with slightly different responses, so the top/bottom lag
+                    // still appears mid-transition and naturally returns to 0 at both ends.
                     val remaining = (1f - scale).coerceAtLeast(.20f)
                     val centerX = crop.left + winW * .5f
                     val centerY = crop.top + winH * .5f
                     val objCenterX = left + w * .5f
                     val objCenterY = top + h * .5f
-                    val row = ((objCenterY - centerY) * 2.0 / winH / remaining).coerceIn(-1.0, 1.0)
-                    val column = ((objCenterX - centerX) * 2.0 / winW / remaining).coerceIn(-1.0, 1.0)
-                    val iconWidth = (ANCHOR * winH / winW).toDouble()
+                    val row = ((objCenterY - centerY) * 2.0 / winH / remaining).coerceIn(-1.0, 1.0).toFloat()
+                    val column = ((objCenterX - centerX) * 2.0 / winW / remaining).coerceIn(-1.0, 1.0).toFloat()
+                    val iconWidth = (ANCHOR * winH / winW)
                     val iconLeft = ((1.0 + column - iconWidth) * .5).coerceIn(0.0, 1.0)
 
-                    val intensity = ((t.angleDeg / 12f) * (0.9f / t.depthFactor.coerceAtLeast(0.2f)))
-                        .coerceIn(0f, 1.6f)
-                    val damping = 1.0
-
-                    // New animation = the leash surface changed (new key) or the progress jumped
-                    // back toward the far end after having been at 1.0.
-                    val preserve = st.lastAt != 0L && now - st.lastAt < 400_000_000L
-                    if (st.lastAt != 0L && now - st.lastAt > 900_000_000L) {
-                        st.motion.reset()
-                        st.lastValue = Float.NaN
-                        st.upVotes = 0
-                        st.downVotes = 0
-                    }
-                    st.lastAt = now
                     val shape = synchronized(st) {
-                        st.motion.update(minimized, iconLeft, iconWidth, row, intensity.toDouble(),
-                            opening, OPEN_RESPONSE, CLOSE_RESPONSE, damping, now, preserveState = preserve)
-                    }?.settleAtFullscreen(minimized)
+                        genieShape(motion, now, row, iconLeft, intensity, gain)
+                    }
 
                     if (Diag.allow("frame", 60)) {
-                        Diag.log(entry, "f", "f prog=%.2f open=%s shape=%s".format(
-                            progress, opening,
+                        Diag.log(entry, "f", "f g=%.2f gain=%+.3f phase=%.2f open=%s grid=%.2f row=%+.2f col=%+.2f shape=%s".format(
+                            gRaw, gain, phase, opening, gridNow, row, column,
                             if (shape == null) "null" else "%.3f/%.3f/%.3f/%.3f".format(
                                 shape.topOffset, shape.bottomOffset, shape.topWidth, shape.bottomWidth)))
                     }
                     if (Diag.allow("render", 200)) {
                         Diag.log(entry, "render",
-                            "l g=%.2f s=%.3f prog=%.2f open=%s row=%.2f col=%.2f shape=%s name=%s".format(
-                                gRaw, scale, progress, opening, row, column,
+                            "l g=%.2f s=%.3f prog=%.2f open=%s gain=%+.2f grid=%.2f shape=%s name=%s".format(
+                                gRaw, scale, progress, opening, gain, gridNow,
                                 if (shape == null) "null" else "top=%.3f bot=%.3f tw=%.3f bw=%.3f".format(
                                     shape.topOffset, shape.bottomOffset, shape.topWidth, shape.bottomWidth),
                                 name))
@@ -243,6 +299,55 @@ object TiltHooks {
             entry.logError("tilt hook failed: $it")
             Diag.error(entry, "hook", "tilt hook failed: $it")
         }
+    }
+
+    /**
+     * ONextBox's genie deformation, but driven by the FlexMotion spring clock instead of
+     * an integrated state machine. The three rows are the same analytic spring sampled
+     * with slightly different response times, so the top/bottom lag appears mid-transition
+     * on BOTH opening and closing, and vanishes exactly at the ends (shape -> null).
+     */
+    private fun genieShape(
+        motion: SpringMotion, now: Long, row: Float, iconLeft: Float, intensity: Float,
+        gain: Float,
+    ): GenieShape? {
+        if (intensity <= 0f) return null
+        val amp = kotlin.math.abs(gain).coerceIn(0f, 1.2f)
+        if (amp < .0005f) return null
+        val sign = if (gain < 0f) -1f else 1f
+        val t = ((now - motion.startNs) * 1e-9f).coerceAtLeast(0f)
+        val clock = motion.gridClock(t)
+        val main = SpringClock.progress(clock, motion.damping, motion.response)
+        val open = motion.opening
+        val b = if (open) 1f - main else main
+        val amount = row.coerceIn(-1f, 1f).let { if (it < 0f) .75f * it else it }
+        val dir = if (open) -1f else 1f
+        val rows = FloatArray(3) { index ->
+            val r = index * .5f
+            val w = if (amount >= 0f) kotlin.math.sqrt(r) else 1f - kotlin.math.sqrt(1f - r)
+            val rel = (1f + .5f * amount * dir * (1f - 2f * w)).coerceIn(.3f, 3f)
+            val pi = SpringClock.progress(clock, motion.damping,
+                (motion.response * rel).coerceIn(.02f, 2f))
+            if (open) 1f - pi else pi
+        }
+        val icon = (ANCHOR / .4f).coerceIn(.05f, .95f)
+        val scl = (1f - b + b * icon) / (1f - b + b * icon * .4f)
+        val pivot = (iconLeft.coerceIn(0f, 1f) - .5f) * .6f
+        val centerOffset = pivot * (rows[1] - b)
+        val topOff = sign * intensity * amp * .3f * scl * (rows[0] - b)
+        val botOff = -sign * intensity * amp * .3f * scl * (rows[2] - b)
+        val topX = sign * intensity * amp * (centerOffset + scl * pivot * (rows[0] - rows[1]))
+        val botX = sign * intensity * amp * (centerOffset + scl * pivot * (rows[2] - rows[1]))
+        if (maxOf(kotlin.math.abs(topOff), kotlin.math.abs(botOff),
+                kotlin.math.abs(topX), kotlin.math.abs(botX)) < .00002f) return null
+        return GenieShape(
+            topOffset = topOff,
+            bottomOffset = botOff,
+            topWidth = (1f - 2f * topOff).coerceAtLeast(.2f),
+            bottomWidth = (1f + 2f * botOff).coerceAtLeast(.2f),
+            topCenter = .5f + topX,
+            bottomCenter = .5f + botX,
+        )
     }
 
     // ---- force Java animation route ----
