@@ -244,6 +244,8 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
 
     private fun diagFile() = File(filesDir, "diag.log")
 
+    private fun buildStamp() = "构建版本：${Diag.BUILD}"
+
     private fun refreshDiag() {
         val f = diagFile()
         if (!f.exists()) {

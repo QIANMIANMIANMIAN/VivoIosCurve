@@ -81,6 +81,7 @@ class XposedEntry : XposedModule() {
     }
 
     private fun refreshConfig() {
+        if (appContext == null) appContext = findAppContext()
         runCatching {
             val prefs: SharedPreferences? = getRemotePreferences(Prefs.REMOTE_GROUP)
             val cfg = Prefs.fromRemote(prefs)
