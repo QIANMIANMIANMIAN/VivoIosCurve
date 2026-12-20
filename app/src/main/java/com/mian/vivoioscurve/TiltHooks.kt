@@ -39,7 +39,7 @@ object TiltHooks {
     private const val OPEN_RESPONSE = 0.24
     private const val CLOSE_RESPONSE = 0.336
     /** Fallback anchor (icon height / window height) when unknown. */
-    private const val ANCHOR = 0.065
+    private const val ANCHOR = 0.065f
 
     private class SurfaceState {
         val motion = GenieMotion()
