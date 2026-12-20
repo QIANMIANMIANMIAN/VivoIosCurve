@@ -3,109 +3,59 @@ package com.mian.vivoioscurve
 
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Method
+import java.util.WeakHashMap
 
 /**
- * Tilt / perspective hooks for the vivo launcher (com.bbk.launcher2).
+ * Tilt / genie hooks for the vivo launcher (com.bbk.launcher2).
  *
- * 1. Progress: apptransition.utils.RectFSpringAnim#o0(boolean) publishes the spring
- *    animation progress (field `y`) into [TiltState]. This is the same spring that drives
- *    the whole app<->home/recents window rect animation.
- * 2. Render: static p.b0#l(TransactionCompat, p.b0$f) is where the launcher writes my
- *    matrix/crop/alpha/corner for an app leash. Right after it, the crop+matrix are read
- *    back, a 3D rotation around the horizontal centre axis is folded into the homography
- *    and re-submitted as setMatrix(4f)+setPosition+setPerspective(2f) on the real
- *    SurfaceControl.Transaction (the 9-float Matrix path drops f6/f7, so we must call the
- *    primitive overloads).
- * 3. Route: VivoSfAnimaHelper#isCanStartSFAnima() is forced to false so the to-home
- *    animation uses the Java RectFSpringAnim path (which goes through p.b0.l every frame)
- *    rather than the pure SF channel the module cannot touch.
+ * The deformation model is a direct port of ONextBox (LauncherIosGenieMotion +
+ * LauncherIosDeformation): three spring rows track the window's live minimisation derived
+ * from the scale of the launcher's own crop->screen matrix, and the resulting top/bottom
+ * offsets and widths are written as a 4x4 homography.
+ *
+ * Oplus applies that homography with a native 4x4 call; vivo exposes only
+ * setMatrix/scaling + setPosition + setPerspective, so [TiltMath.compose] folds the same
+ * homography into the launcher's affine matrix and the hook submits the two halves on the
+ * real SurfaceControl.Transaction after p.b0#l runs.
+ *
+ * Progress comes from the window scale itself (like ONextBox's Input.progress), so both
+ * opening and closing animations drive the deformation — no separate spring callback.
  */
 object TiltHooks {
-    private const val T_SPRING = "apptransition.utils.RectFSpringAnim"
     private const val T_B0 = "p.b0"
     private const val T_B0_F = "p.b0\$f"
     private const val T_TXCOMPAT = "com.android.systemui.shared.system.TransactionCompat"
     private const val T_SF_HELPER = "com.android.quickstep.VivoSfAnimaHelper"
-    private const val T_CLIP_HELPER = "com.android.quickstep.gesture.otheractivity.VivoClipAnimationHelper"
-    private const val T_TRANSFORM = "com.android.quickstep.gesture.otheractivity.VivoClipAnimationHelper\$TransformParams"
 
     private val reentrant = ThreadLocal<Boolean>()
-    private val tilted = java.util.WeakHashMap<Any, Boolean>()
+    private val tilted = WeakHashMap<Any, Boolean>()
 
     private val ASKIP = arrayOf(
         "Wallpaper", "StatusBar", "NavigationBar", "InputConsumer",
         "ScreenDecor", "Dim Layer", "IconWindow", "FloatingIcon", "Splash",
     )
 
+    /** ONextBox's fixed response times (seconds) at speed = 100. */
+    private const val OPEN_RESPONSE = 0.24
+    private const val CLOSE_RESPONSE = 0.336
+    /** Fallback anchor (icon height / window height) when unknown. */
+    private const val ANCHOR = 0.065
+
+    private class SurfaceState {
+        val motion = GenieMotion()
+        var lastScale = 0f
+        var opening = true
+        var lastAt = 0L
+    }
+
+    private val states = WeakHashMap<Any, SurfaceState>()
+
     fun install(entry: XposedEntry, cl: ClassLoader) {
-        installProgress(entry, cl)
         installTilt(entry, cl)
         installRoute(entry, cl)
-        installOpenProgress(entry, cl)
     }
 
-    // ---- 1) progress source: spring update ----
-    private fun installProgress(entry: XposedEntry, cl: ClassLoader) {
-        runCatching {
-            val cls = cl.loadClass(T_SPRING)
-            val o0 = cls.getDeclaredMethod("o0", java.lang.Boolean.TYPE)
-            val yField = cls.getDeclaredField("y").apply { isAccessible = true }
-            hook(entry, o0) { chain ->
-                val result = chain.proceed()
-                runCatching {
-                    val t = entry.config.tilt
-                    if (t.enabled && reentrant.get() != true) {
-                        val obj = chain.thisObject
-                        if (obj != null) {
-                            val p = yField.getFloat(obj)
-                            if (p.isFinite()) {
-                                TiltState.onSpring(System.nanoTime(), p)
-                                if (Diag.allow("spring", 150)) {
-                                    Diag.log(entry, "spring", "o0 p=%.3f phase=%.3f".format(p, TiltState.phase))
-                                }
-                            }
-                        }
-                    }
-                }
-                result
-            }
-            entry.logInfo("hooked $T_SPRING.o0")
-            Diag.log(entry, "hook", "progress hook ok")
-        }.onFailure {
-            entry.logInfo("progress hook skipped: $it")
-            Diag.error(entry, "hook", "progress hook failed: $it")
-        }
-    }
-
-    // ---- 1b) open-from-recents progress: TransformParams.springAnimaProgress ----
-    private fun installOpenProgress(entry: XposedEntry, cl: ClassLoader) {
-        runCatching {
-            val cls = cl.loadClass(T_CLIP_HELPER)
-            val params = cl.loadClass(T_TRANSFORM)
-            val m = cls.getDeclaredMethod("applyTransform", cl.loadClass("apptransition.p3"), params, java.lang.Boolean.TYPE)
-            val progField = params.getDeclaredField("springAnimaProgress").apply { isAccessible = true }
-            val rectField = params.getDeclaredField("currentRect").apply { isAccessible = true }
-            hook(entry, m) { chain ->
-                runCatching {
-                    val tp = chain.args.getOrNull(1)
-                    if (tp != null && entry.config.tilt.enabled) {
-                        val pr = progField.getFloat(tp)
-                        if (Diag.allow("open", 200)) {
-                            Diag.log(entry, "open", "applyTransform progress=%.3f rect=%s".format(pr, rectField.get(tp)))
-                        }
-                    }
-                }
-                chain.proceed()
-            }
-            entry.logInfo("hooked $T_CLIP_HELPER.applyTransform")
-            Diag.log(entry, "hook", "open hook ok")
-        }.onFailure {
-            entry.logInfo("open hook skipped: $it")
-            Diag.log(entry, "hook", "open hook skipped: $it")
-        }
-    }
-
-    // ---- 2) render point ----
+    // ---- render point ----
     private fun installTilt(entry: XposedEntry, cl: ClassLoader) {
         runCatching {
             val b0 = cl.loadClass(T_B0)
@@ -148,25 +98,63 @@ object TiltHooks {
                     if (actType == 2 || actType == 3) return@runCatching
                     val realTx = txField.get(tx) ?: return@runCatching
 
-                    val p = TiltState.fresh()
-                    val env = TiltMath.envelope(p)
-                    val theta = -Math.toRadians(t.angleDeg.toDouble()).toFloat() * env
-                    val values = FloatArray(9)
                     val mat = fD.get(f) as? android.graphics.Matrix ?: return@runCatching
+                    val values = FloatArray(9)
                     mat.getValues(values)
-                    val crop = fE.get(f) as? android.graphics.Rect
-                    val cropArr = if (crop != null)
-                        floatArrayOf(crop.left.toFloat(), crop.top.toFloat(), crop.right.toFloat(), crop.bottom.toFloat())
-                    else floatArrayOf(0f, 0f, 2000f, 2000f)
+                    val crop = fE.get(f) as? android.graphics.Rect ?: return@runCatching
+                    val cropArr = floatArrayOf(crop.left.toFloat(), crop.top.toFloat(),
+                        crop.right.toFloat(), crop.bottom.toFloat())
+                    val bounds = TiltMath.mappedBounds(values, cropArr) ?: return@runCatching
+                    val left = bounds[0]; val top = bounds[1]; val w = bounds[2]; val h = bounds[3]
 
-                    if (Diag.allow("render", 150)) {
+                    val winW = crop.width().toFloat()
+                    val winH = crop.height().toFloat()
+                    if (winW < 1f || winH < 1f) return@runCatching
+
+                    val scale = (h / winH).coerceIn(0f, 2f)
+                    if (!scale.isFinite()) return@runCatching
+
+                    val now = System.nanoTime()
+                    val st = synchronized(states) {
+                        states[sc] ?: SurfaceState().also { states[sc] = it }
+                    }
+                    val opening = if (st.lastScale == 0f) false else scale > st.lastScale
+                    st.opening = opening
+                    st.lastScale = scale
+
+                    val progress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
+                    val minimized = 1.0 - progress
+                    val remaining = (1f - scale).coerceAtLeast(.20f)
+                    val centerX = crop.left + winW * .5f
+                    val centerY = crop.top + winH * .5f
+                    val objCenterX = left + w * .5f
+                    val objCenterY = top + h * .5f
+                    val row = ((objCenterY - centerY) * 2.0 / winH / remaining).coerceIn(-1.0, 1.0)
+                    val column = ((objCenterX - centerX) * 2.0 / winW / remaining).coerceIn(-1.0, 1.0)
+                    val iconWidth = ANCHOR * winH / winW
+                    val iconLeft = ((1.0 + column - iconWidth) * .5).coerceIn(0.0, 1.0)
+
+                    val intensity = ((t.angleDeg / 12f) * (0.9f / t.depthFactor.coerceAtLeast(0.2f)))
+                        .coerceIn(0f, 2.5f)
+                    val damping = 1.0
+
+                    val preserve = now - st.lastAt < 250_000_000L
+                    st.lastAt = now
+                    val shape = synchronized(st) {
+                        st.motion.update(minimized, iconLeft, iconWidth, row, intensity.toDouble(),
+                            opening, OPEN_RESPONSE, CLOSE_RESPONSE, damping, now, preserveState = preserve)
+                    }?.settleAtFullscreen(minimized)
+
+                    if (Diag.allow("render", 200)) {
                         Diag.log(entry, "render",
-                            "l p=%.3f env=%.3f th=%.2f crop=%s act=%d name=%s m=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f]".format(
-                                p, env, theta, cropArr.joinToString(",") { "%.0f".format(it) }, actType, name,
-                                values[0], values[1], values[2], values[3], values[4], values[5]))
+                            "l s=%.3f prog=%.2f open=%s row=%.2f col=%.2f shape=%s scale=%.3f name=%s".format(
+                                scale, progress, opening, row, column,
+                                if (shape == null) "null" else "top=%.3f bot=%.3f tw=%.3f bw=%.3f".format(
+                                    shape.topOffset, shape.bottomOffset, shape.topWidth, shape.bottomWidth),
+                                scale, name))
                     }
 
-                    val out = TiltMath.tilt(values, cropArr, theta, t.depthFactor)
+                    val out = if (shape != null) TiltMath.compose(values, left, top, w, h, shape) else null
                     reentrant.set(true)
                     try {
                         if (out != null) {
@@ -175,11 +163,10 @@ object TiltHooks {
                             setPersp.invoke(realTx, sc, out[6], out[7])
                             synchronized(tilted) { tilted[sc] = true }
                             if (Diag.allow("applied", 300)) {
-                                Diag.log(entry, "render", "applied mat t=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.6f,%.6f]".format(
+                                Diag.log(entry, "render", "applied t=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.5f,%.5f]".format(
                                     out[0], out[3], out[1], out[4], out[2], out[5], out[6], out[7]))
                             }
                         } else {
-                            // Clear a previously applied tilt so the window never stays warped.
                             val was = synchronized(tilted) { tilted.remove(sc) } != null
                             if (was) {
                                 setPersp.invoke(realTx, sc, 0f, 0f)
@@ -193,14 +180,14 @@ object TiltHooks {
                 result
             }
             entry.logInfo("hooked $T_B0.l")
-            Diag.log(entry, "hook", "tilt hook ok")
+            Diag.log(entry, "hook", "genie tilt hook ok")
         }.onFailure {
             entry.logError("tilt hook failed: $it")
             Diag.error(entry, "hook", "tilt hook failed: $it")
         }
     }
 
-    // ---- 3) force Java animation route ----
+    // ---- force Java animation route ----
     private fun installRoute(entry: XposedEntry, cl: ClassLoader) {
         runCatching {
             val cls = cl.loadClass(T_SF_HELPER)

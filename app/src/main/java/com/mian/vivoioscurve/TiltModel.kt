@@ -3,145 +3,298 @@ package com.mian.vivoioscurve
 
 import android.graphics.Matrix
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlin.math.exp
+import kotlin.math.sqrt
 
 /**
- * Tilt math. vivo's libgui has no MIUI/ColorOS 4x4 channel (startSFAnimation /
- * setTransformationMatrix4x4), so the 3D look is built on vivo's own 3x3 surface transform:
- *
- *   x' = (f0*x + f1*y + f2) / (f6*x + f7*y + 1)
- *   y' = (f3*x + f4*y + f5) / (f6*x + f7*y + 1)
- *
- * A rotation of angle θ about the horizontal axis through the window centre (cy) with
- * camera distance d is (see FlexMotion pose / iOS genie):
- *   x' = x / (1 + py*(y-cy))
- *   y' = (cy + (y-cy)*cosθ) / (1 + py*(y-cy)),   py = sinθ / d
- * which is exactly a 3x3 homography, so we fold it into the launcher's affine matrix
- * instead of the old raw setPerspective(sc, 0, sinθ / 900px) — that one used the top edge
- * as pivot and an un-normalised depth, which is why the window looked flattened and weird.
+ * iOS "genie" window deformation, ported from ONextBox (LauncherIosGenieMotion.kt +
+ * LauncherIosDeformation.writeMatrix). The original drives a three-row spring model from
+ * the live window scale and writes a 4x4 homography; Oplus applies it with a native
+ * setTransformationMatrix4x4. vivo has no 4x4 API, so the same homography is folded into
+ * the launcher's own 3x2 affine matrix and sent through
+ * setMatrix(4f) + setPosition(2f) + setPerspective(2f).
  */
 data class TiltConfig(
     val enabled: Boolean = true,
-    val angleDeg: Float = 12f,       // 0..25 degrees
-    val depthFactor: Float = 0.9f,   // camera distance in window heights (bigger = subtler)
+    val angleDeg: Float = 12f,       // 0..25 degrees, mapped to deformation intensity
+    val depthFactor: Float = 0.9f,   // extra strength multiplier (0.9 = neutral)
     val forceJavaPath: Boolean = true,
 )
 
-object TiltMath {
-    /**
-     * Wide tilt envelope: ramps up over the first 30% of the animation, holds near 1
-     * across the middle, and fades out in the last 20%. FlexMotion's single-hump
-     * envelope was 0 for too many frames (progress is ~1.0 for most of the spring),
-     * so the window barely tilted at all.
-     */
-    fun envelope(progress: Float): Float {
-        val p = progress.coerceIn(0f, 1f)
-        val rise = smooth(0f, 0.30f, p)
-        val fall = 1f - smooth(0.78f, 1.0f, p)
-        val v = if (p > 0.5f) fall else rise
-        return (v * v * (3f - 2f * v)).coerceIn(0f, 1f)
+/**
+ * One spring-damper axis (second-order ODE), identical to ONextBox's `Axis`.
+ */
+internal class GenieAxis {
+    var position = 0.0
+        private set
+    var velocity = 0.0
+        private set
+    private var nextVelocity = 0.0
+    val evaluatedVelocity get() = nextVelocity
+
+    fun evaluate(target: Double, frequency: Double, damping: Double, dt: Double): Double {
+        val displacement = position - target
+        if (damping == 1.0) {
+            val slope = velocity + frequency * displacement
+            val decay = exp(-frequency * dt)
+            nextVelocity = (velocity - frequency * slope * dt) * decay
+            return target + (displacement + slope * dt) * decay
+        }
+        val spread = sqrt(damping * damping - 1.0)
+        val slow = frequency * (spread - damping)
+        val fast = -frequency * (damping + spread)
+        val coefficient = (velocity - fast * displacement) / (slow - fast)
+        val slowTerm = coefficient * exp(slow * dt)
+        val fastTerm = (displacement - coefficient) * exp(fast * dt)
+        nextVelocity = slow * slowTerm + fast * fastTerm
+        return target + slowTerm + fastTerm
     }
 
-    private fun smooth(a: Float, b: Float, x: Float): Float =
-        ((x - a) / (b - a)).coerceIn(0f, 1f)
+    fun advance(target: Double, frequency: Double, damping: Double, dt: Double) {
+        position = evaluate(target, frequency, damping, dt)
+        velocity = nextVelocity
+    }
 
-    /**
-     * Combine the launcher's affine matrix [values] (Android 9-float order) with a 3D
-     * rotation about the horizontal centre axis of the mapped crop rect.
-     *
-     * @param values launcher Matrix values (f6/f7 expected 0)
-     * @param crop   window crop rect in layer coordinates
-     * @param theta  signed rotation in radians
-     * @param depthFactor camera distance in crop heights
-     * @return new 9-float matrix, or null if nothing to apply
-     */
-    fun tilt(values: FloatArray, cropRect: FloatArray, theta: Float, depthFactor: Float): FloatArray? {
-        if (theta == 0f) return null
-        val v0 = values[0]; val v1 = values[1]; val v2 = values[2]
-        val v3 = values[3]; val v4 = values[4]; val v5 = values[5]
-        if (abs(values[6]) > 1e-6f || abs(values[7]) > 1e-6f) return null
-
-        // Map the crop rect through the affine matrix to find where the window sits on screen.
-        val m = Matrix()
-        m.setValues(values)
-        val pts = floatArrayOf(
-            cropRect[0], cropRect[1], cropRect[2], cropRect[1],
-            cropRect[2], cropRect[3], cropRect[0], cropRect[3],
-        )
-        m.mapPoints(pts)
-        var minY = Float.MAX_VALUE
-        var maxY = -Float.MAX_VALUE
-        for (i in 1 until pts.size step 2) {
-            if (pts[i] < minY) minY = pts[i]
-            if (pts[i] > maxY) maxY = pts[i]
-        }
-        val h = maxY - minY
-        if (h < 1f) return null
-        val cy = (minY + maxY) * 0.5f
-        val depth = h * depthFactor.coerceAtLeast(0.5f)
-        val py = sin(theta) / depth
-        val c = cos(theta)
-        val k = 1f - py * cy
-        if (abs(k) < 1e-4f) return null
-
-        // H = perspective-rotation 3x3 (normalised so H[2][2] = 1)
-        //   x' = x / (k + py*y)
-        //   y' = ((c + py*cy)*y + cy*(1-c) - py*cy*cy) / (k + py*y)
-        val h00 = 1f / k
-        val h10 = 0f
-        val h11 = (c + py * cy) / k
-        val h12 = (cy * (1f - c) - py * cy * cy) / k
-        val h21 = py / k
-
-        // T = H * A,  A third row = (0, 0, 1)
-        var t00 = h00 * v0
-        var t01 = h00 * v1
-        var t02 = h00 * v2
-        var t10 = h10 * v0 + h11 * v3
-        var t11 = h10 * v1 + h11 * v4
-        var t12 = h10 * v2 + h11 * v5 + h12
-        var t20 = h21 * v3
-        var t21 = h21 * v4
-        val t22 = h21 * v5 + 1f
-        if (abs(t22) < 1e-4f) return null
-        t00 /= t22; t01 /= t22; t02 /= t22
-        t10 /= t22; t11 /= t22; t12 /= t22
-        t20 /= t22; t21 /= t22
-
-        return floatArrayOf(t00, t01, t02, t10, t11, t12, t20, t21, 1f)
+    fun reset(value: Double) {
+        position = value
+        velocity = 0.0
     }
 }
 
 /**
- * Shared animation clock written by the spring hook in the launcher process and read by
- * the render hook.
- *
- * RectFSpringAnim.y is a width-based interpolation (it sits at ~1.0 for most frames of
- * the spring), so it is a poor animation clock. Instead we time-stamp the o0 callbacks:
- * a gap of >120 ms marks a new animation, and the phase is elapsed / DURATION.
+ * The deformation parameters written by ONextBox's `LauncherIosDeformation`.
+ * All values are normalised to the window frame.
  */
-object TiltState {
-    private const val GAP_NS = 120_000_000L
-    private const val STALE_NS = 700_000_000L
-    private const val DURATION = 0.42f  // seconds of visible tilt
+internal data class GenieShape(
+    val topOffset: Float,
+    val bottomOffset: Float,
+    val topWidth: Float,
+    val bottomWidth: Float,
+    val topCenter: Float,
+    val bottomCenter: Float,
+) {
+    fun isVisible(width: Float, height: Float): Boolean =
+        maxOf(abs(topOffset), abs(bottomOffset)) * height >= .35f ||
+            maxOf(abs(topCenter - .5f), abs(bottomCenter - .5f),
+                abs(topWidth - 1f) * .5f, abs(bottomWidth - 1f) * .5f) * width >= .35f
 
-    @Volatile var phase: Float = 0f
-        private set
-    @Volatile private var lastCall: Long = 0L
-    @Volatile private var start: Long = 0L
-
-    fun onSpring(nowNs: Long, p: Float) {
-        if (nowNs - lastCall > GAP_NS) start = nowNs
-        lastCall = nowNs
-        if (nowNs >= start) {
-            val elapsed = (nowNs - start) / 1e9f
-            phase = (elapsed / DURATION).coerceIn(0f, 1f)
-        }
+    fun settleAtFullscreen(minimized: Double): GenieShape? {
+        val phase = (minimized / .08).coerceIn(0.0, 1.0).toFloat()
+        if (phase >= 1f) return this
+        if (phase <= 0f) return null
+        val weight = phase * phase * (3f - 2f * phase)
+        return GenieShape(topOffset * weight, bottomOffset * weight,
+            1f + (topWidth - 1f) * weight, 1f + (bottomWidth - 1f) * weight,
+            .5f + (topCenter - .5f) * weight, .5f + (bottomCenter - .5f) * weight)
     }
 
-    fun fresh(): Float {
-        if (System.nanoTime() - lastCall > STALE_NS) return 0f
-        return phase
+    /**
+     * 3x3 homography for a crop rect at (left, top) with size (width, height).
+     * Same maths as ONextBox writeMatrix: rows
+     *   x' = x + xSlope*y + (topX - xSlope*top)
+     *   y' = ySlope*y + (topY - ySlope*top)
+     *   w' = weightSlope*y + (topWeight - weightSlope*top)
+     */
+    fun writeMatrix(left: Float, top: Float, width: Float, height: Float): FloatArray {
+        val bottom = top + height
+        val topWeight = 1f / topWidth
+        val bottomWeight = 1f / bottomWidth
+        val weightSlope = (bottomWeight - topWeight) / height
+        val topY = (top + topOffset * height) * topWeight
+        val bottomY = (bottom + bottomOffset * height) * bottomWeight
+        val sourceCenter = left + width * .5f
+        val topX = (left + topCenter * width) * topWeight - sourceCenter
+        val bottomX = (left + bottomCenter * width) * bottomWeight - sourceCenter
+        val xSlope = (bottomX - topX) / height
+        val ySlope = (bottomY - topY) / height
+
+        // Row-major 3x3: x'=x+xSlope*y+tx, y'=ySlope*y+ty, w'=weightSlope*y+tw
+        return floatArrayOf(
+            1f, xSlope, topX - xSlope * top,
+            0f, ySlope, topY - ySlope * top,
+            0f, weightSlope, topWeight - weightSlope * top,
+        )
+    }
+
+    companion object {
+        /** ONextBox droplet envelope: 0 at both ends, peaks in the middle. */
+        fun droplet(progress: Float, opening: Boolean): Float {
+            val elapsed = if (opening) progress else 1f - progress
+            val release = if (opening) .46f else .65f
+            return smoothstep(elapsed / .18f) *
+                (1f - smoothstep((elapsed - release) / .19f))
+        }
+
+        private fun smoothstep(value: Float): Float {
+            val t = value.coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+    }
+}
+
+/**
+ * Ported ONextBox `LauncherIosGenieMotion`: three spring rows follow the measured
+ * minimisation with staggered response, producing the top/bottom offsets and widths.
+ */
+internal class GenieMotion {
+    private val bounds = GenieAxis()
+    private val rows = Array(3) { GenieAxis() }
+    private var lastFrame = 0L
+    private var lastTarget = Double.NaN
+    private var lastMeasured = Double.NaN
+    private var directionAnchor = Double.NaN
+    private var nominalOpening = false
+    private var lastShape: GenieShape? = null
+
+    fun rebaseClock(frameTime: Long) {
+        if (lastFrame != 0L && frameTime > lastFrame) lastFrame = frameTime
+    }
+
+    fun update(
+        minimized: Double, iconLeft: Double, iconWidth: Double, screenY: Double,
+        intensity: Double, opening: Boolean, openResponse: Double, closeResponse: Double,
+        damping: Double, frameTime: Long, preserveState: Boolean = false,
+    ): GenieShape? {
+        if (lastFrame != 0L && frameTime <= lastFrame) return lastShape
+        val fresh = lastFrame == 0L || (!preserveState && frameTime - lastFrame > 250_000_000L)
+        val dt = if (fresh) 1.0 / 120 else ((frameTime - lastFrame) * 1e-9).coerceIn(0.0, .05)
+        val target = targetForBounds(minimized, opening, fresh)
+        val duplicate = !fresh && target == lastTarget && minimized == lastMeasured && dt < .003
+        if (fresh) {
+            val start = if (abs(minimized - target) < .001) target else 1.0 - target
+            bounds.reset(start)
+            rows.forEach { it.reset(start) }
+        }
+        if (!duplicate) {
+            lastFrame = frameTime
+            lastTarget = target
+            lastMeasured = minimized
+            val frequency = 2 * Math.PI / if (target == 0.0) openResponse else closeResponse
+            val direction = if (target == 0.0) -1.0 else 1.0
+            val time = followBounds(minimized, target, direction, frequency, damping, dt, fresh)
+            bounds.advance(target, frequency, damping, time)
+            val amount = screenY.coerceIn(-1.0, 1.0).let { if (it < 0) .75 * it else it }
+            for (index in rows.indices) {
+                val row = index * .5
+                val weight = if (amount >= 0) sqrt(row) else 1.0 - sqrt(1.0 - row)
+                val relativeResponse = 1.0 + .5 * amount * direction * (1.0 - 2.0 * weight)
+                rows[index].advance(target, frequency / relativeResponse, damping, time)
+            }
+        }
+        lastShape = if (intensity > 0.0) project(iconLeft, iconWidth, intensity) else null
+        return lastShape
+    }
+
+    private fun targetForBounds(measured: Double, opening: Boolean, fresh: Boolean): Double {
+        if (fresh || opening != nominalOpening) {
+            nominalOpening = opening
+            directionAnchor = measured
+            return if (opening) 0.0 else 1.0
+        }
+        if (lastTarget == 0.0) {
+            directionAnchor = minOf(directionAnchor, measured)
+            if (measured - directionAnchor > .018 && measured > .025) {
+                directionAnchor = measured
+                return 1.0
+            }
+        } else {
+            directionAnchor = maxOf(directionAnchor, measured)
+            if (directionAnchor - measured > .018 && measured < .975) {
+                directionAnchor = measured
+                return 0.0
+            }
+        }
+        return lastTarget
+    }
+
+    private fun followBounds(
+        measured: Double, target: Double, direction: Double, frequency: Double,
+        damping: Double, dt: Double, fresh: Boolean,
+    ): Double {
+        if (abs(measured - target) < .001 || bounds.velocity * direction < -.001) return dt
+        val distance = (measured - bounds.position) * direction
+        if (distance <= 0) return if (distance > -.02) 0.0 else dt
+        var high = if (fresh) 24 / frequency else maxOf(.1, dt * 4)
+        if ((bounds.evaluate(target, frequency, damping, high) - measured) * direction < 0) return dt
+        var low = 0.0
+        var time = dt.coerceIn(0.0, high)
+        repeat(8) {
+            val error = (bounds.evaluate(target, frequency, damping, time) - measured) * direction
+            if (abs(error) < .00008) return time
+            if (error < 0) low = time else high = time
+            val slope = bounds.evaluatedVelocity * direction
+            val candidate = if (slope > 0) time - error / slope else Double.NaN
+            time = if (candidate > low && candidate < high) candidate else (low + high) * .5
+        }
+        return time
+    }
+
+    private fun project(iconLeft: Double, iconWidth: Double, intensity: Double): GenieShape? {
+        val b = bounds.position.coerceIn(0.0, 1.0)
+        val icon = (iconWidth / .4).coerceIn(.05, .95)
+        val scale = (1.0 - b + b * icon) / (1.0 - b + b * icon * .4)
+        val centerMinimized = rows[1].position
+        val topMinimized = rows[0].position
+        val bottomMinimized = rows[2].position
+        val pivot = (iconLeft.coerceIn(0.0, 1.0) - .5) * .6
+        val centerOffset = pivot * (centerMinimized - b)
+        val top = intensity * .3 * scale * (topMinimized - b)
+        val bottom = -intensity * .3 * scale * (bottomMinimized - b)
+        val topX = intensity * (centerOffset + scale * pivot * (topMinimized - centerMinimized))
+        val bottomX = intensity * (centerOffset + scale * pivot * (bottomMinimized - centerMinimized))
+        if (maxOf(abs(top), abs(bottom), abs(topX), abs(bottomX)) < .00002) return null
+        return GenieShape(top.toFloat(), bottom.toFloat(),
+            (1.0 - 2.0 * top).coerceAtLeast(.2).toFloat(),
+            (1.0 + 2.0 * bottom).coerceAtLeast(.2).toFloat(),
+            (.5 + topX).toFloat(), (.5 + bottomX).toFloat())
+    }
+}
+
+object TiltMath {
+    /**
+     * Compose the launcher's affine matrix (A, 9 floats) with the genie homography (H)
+     * computed for the on-screen rect A maps the crop to. Returns the combined matrix in
+     * Android 9-float order, normalised so the perspective entry is 1, or null.
+     */
+    fun compose(a: FloatArray, left: Float, top: Float, width: Float, height: Float, shape: GenieShape): FloatArray? {
+        if (width < 1f || height < 1f) return null
+        val h = shape.writeMatrix(left, top, width, height)
+        if (h.any { !it.isFinite() }) return null
+
+        // T = H * A  (A is affine, so its third row is (0, 0, 1))
+        val q0 = h[0] * a[0] + h[1] * a[3]
+        val q1 = h[0] * a[1] + h[1] * a[4]
+        val q2 = h[0] * a[2] + h[1] * a[5] + h[2]
+        val q3 = h[3] * a[0] + h[4] * a[3]
+        val q4 = h[3] * a[1] + h[4] * a[4]
+        val q5 = h[3] * a[2] + h[4] * a[5] + h[5]
+        val q6 = h[6] * a[0] + h[7] * a[3]
+        val q7 = h[6] * a[1] + h[7] * a[4]
+        val q8 = h[6] * a[2] + h[7] * a[5] + h[8]
+        if (abs(q8) < 1e-6f) return null
+        return floatArrayOf(q0 / q8, q1 / q8, q2 / q8, q3 / q8, q4 / q8, q5 / q8, q6 / q8, q7 / q8, 1f)
+    }
+
+    /** Map a crop rect through the affine matrix and return [left, top, width, height]. */
+    fun mappedBounds(a: FloatArray, crop: FloatArray): FloatArray? {
+        if (abs(a[6]) > 1e-6f || abs(a[7]) > 1e-6f) return null
+        val m = Matrix()
+        m.setValues(a)
+        val pts = floatArrayOf(
+            crop[0], crop[1], crop[2], crop[1],
+            crop[2], crop[3], crop[0], crop[3],
+        )
+        m.mapPoints(pts)
+        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        for (i in pts.indices step 2) {
+            if (pts[i] < minX) minX = pts[i]
+            if (pts[i] > maxX) maxX = pts[i]
+            if (pts[i + 1] < minY) minY = pts[i + 1]
+            if (pts[i + 1] > maxY) maxY = pts[i + 1]
+        }
+        val w = maxX - minX; val h = maxY - minY
+        if (w < 1f || h < 1f) return null
+        return floatArrayOf(minX, minY, w, h)
     }
 }
