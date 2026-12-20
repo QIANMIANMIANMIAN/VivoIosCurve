@@ -52,8 +52,15 @@ object TiltHooks {
     /** Keyed by the surface's name (stable across compat wrappers), not the object identity. */
     private val states = java.util.Collections.synchronizedMap(HashMap<String, SurfaceState>())
 
+    private val POINTER = Regex("@0x[0-9a-fA-F]+")
+
+    /**
+     * Surface names look like "Surface(name=Task=3145)/@0x741539d_pkg_transition-leash".
+     * The pointer changes whenever the Surface is recreated, so strip it: the task id and
+     * package in the rest of the name are what stay constant across an animation.
+     */
     private fun keyOf(sc: Any, name: String?): String =
-        name ?: "id:" + System.identityHashCode(sc)
+        name?.replace(POINTER, "@") ?: "id:" + System.identityHashCode(sc)
 
     fun install(entry: XposedEntry, cl: ClassLoader) {
         installTilt(entry, cl)
@@ -76,6 +83,7 @@ object TiltHooks {
             val fE = fCls.getDeclaredField("e").apply { isAccessible = true }   // crop Rect
             val fK = fCls.getDeclaredField("k").apply { isAccessible = true }   // activityType
             val fG = fCls.getDeclaredField("g").apply { isAccessible = true }   // appToRecentsAnimProgress
+            val fC = fCls.getDeclaredField("c").apply { isAccessible = true }   // corner radius
             val scField = scCompatCls.getDeclaredField("mSurfaceControl").apply { isAccessible = true }
             val txField = txCls.getDeclaredField("mTransaction").apply { isAccessible = true }
             val nameField = runCatching {
@@ -88,6 +96,10 @@ object TiltHooks {
                 java.lang.Float.TYPE, java.lang.Float.TYPE, java.lang.Float.TYPE, java.lang.Float.TYPE)
             val setPos = txImplCls.getDeclaredMethod(
                 "setPosition", scCls, java.lang.Float.TYPE, java.lang.Float.TYPE)
+            val setCorner = runCatching {
+                txImplCls.getDeclaredMethod(
+                    "setCornerRadius", scCls, java.lang.Float.TYPE, java.lang.Boolean.TYPE)
+            }.getOrNull()
 
             hook(entry, l) { chain ->
                 val result = chain.proceed()
@@ -124,23 +136,23 @@ object TiltHooks {
                     val key = keyOf(sc, name)
                     val st = states.getOrPut(key) { SurfaceState() }
 
-                    // Progress comes straight from the launcher's own field g
-                    // (TransformParams.appToRecentsAnimProgress, 0 = app shown, 1 = recents/home).
-                    // Deriving direction from frame-to-frame scale was unstable: the scale jumps
-                    // between frames and flipped opening every other frame, resetting the spring.
-                    var progress = runCatching { fG.getFloat(f) }.getOrElse { Float.NaN }
-                    if (!progress.isFinite() || progress < 0f || progress > 1f) {
-                        progress = ((scale - ANCHOR) / (1f - ANCHOR)).coerceIn(0f, 1f)
+                    // Field g is TransformParams.appToRecentsAnimProgress: 0 = app fullscreen,
+                    // 1 = home/recents, i.e. it IS ONextBox's "minimized". (Reading it as a
+                    // progress and subtracting from 1 inverted the model: shapes came out null
+                    // or huge at random, which is why the effect worked only sometimes.)
+                    var minimizedF = runCatching { fG.getFloat(f) }.getOrElse { Float.NaN }
+                    if (!minimizedF.isFinite() || minimizedF < 0f || minimizedF > 1f) {
+                        minimizedF = (1f - ((scale - ANCHOR) / (1f - ANCHOR))).coerceIn(0f, 1f)
                     }
-                    progress = progress.coerceIn(0f, 1f)
+                    minimizedF = minimizedF.coerceIn(0f, 1f)
+                    val progress = 1f - minimizedF
 
-                    // Smooth the noisy per-frame scale, then flip direction only after the
-                    // smoothed progress has moved 0.03 past the last direction anchor.
-                    // Flipping on a single-frame comparison reset the spring every odd frame.
-                    st.smooth = if (st.smooth.isNaN()) progress else st.smooth * 0.6f + progress * 0.4f
+                    // Smooth it and only flip direction after the smoothed value has moved 0.03
+                    // past the last anchor, so one noisy frame cannot reset the spring.
+                    st.smooth = if (st.smooth.isNaN()) minimizedF else st.smooth * 0.6f + minimizedF * 0.4f
                     if (st.dirAnchor.isNaN()) {
                         st.dirAnchor = st.smooth
-                        st.opening = false
+                        st.opening = true
                     } else if (st.smooth < st.dirAnchor - 0.03f) {
                         st.opening = true
                         st.dirAnchor = st.smooth
@@ -149,7 +161,7 @@ object TiltHooks {
                         st.dirAnchor = st.smooth
                     }
                     val opening = st.opening
-                    val minimized = (1.0 - progress).toDouble()
+                    val minimized = minimizedF.toDouble()
                     val remaining = (1f - scale).coerceAtLeast(.20f)
                     val centerX = crop.left + winW * .5f
                     val centerY = crop.top + winH * .5f
@@ -180,6 +192,16 @@ object TiltHooks {
                                 name))
                     }
 
+                    // ONextBox droplet corners: while the window is deformed, its corner radius
+                    // grows toward half the shorter side.
+                    val nativeRadius = runCatching { fC.getFloat(f) }.getOrElse { -1f }
+                    val droplet = if (shape != null) GenieShape.droplet(progress, opening) else 0f
+                    val cornerRadius = if (setCorner != null && droplet > 0f && nativeRadius >= 0f) {
+                        val limit = minOf(w, h) * .5f
+                        val base = nativeRadius.coerceIn(0f, limit)
+                        base + (limit - base) * droplet.coerceIn(0f, 1f)
+                    } else Float.NaN
+
                     val out = if (shape != null) TiltMath.compose(values, left, top, w, h, shape) else null
                     reentrant.set(true)
                     try {
@@ -187,6 +209,7 @@ object TiltHooks {
                             setMatrix4.invoke(realTx, sc, out[0], out[3], out[1], out[4])
                             setPos.invoke(realTx, sc, out[2], out[5])
                             setPersp.invoke(realTx, sc, out[6], out[7])
+                            if (cornerRadius.isFinite()) setCorner!!.invoke(realTx, sc, cornerRadius, true)
                             synchronized(tilted) { tilted[key] = true }
                             if (Diag.allow("applied", 300)) {
                                 Diag.log(entry, "render", "applied t=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.5f,%.5f]".format(
