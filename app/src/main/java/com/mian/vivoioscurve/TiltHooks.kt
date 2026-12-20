@@ -59,9 +59,9 @@ object TiltHooks {
                         if (obj != null) {
                             val p = yField.getFloat(obj)
                             if (p.isFinite()) {
-                                TiltState.set(p)
-                                if (Diag.allow("spring", 200)) {
-                                    Diag.log(entry, "spring", "o0 p=%.3f".format(p))
+                                TiltState.onSpring(System.nanoTime(), p)
+                                if (Diag.allow("spring", 150)) {
+                                    Diag.log(entry, "spring", "o0 p=%.3f phase=%.3f".format(p, TiltState.phase))
                                 }
                             }
                         }
@@ -175,7 +175,7 @@ object TiltHooks {
                             setPersp.invoke(realTx, sc, out[6], out[7])
                             synchronized(tilted) { tilted[sc] = true }
                             if (Diag.allow("applied", 300)) {
-                                Diag.log(entry, "render", "applied mat t=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.4f,%.4f]".format(
+                                Diag.log(entry, "render", "applied mat t=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.6f,%.6f]".format(
                                     out[0], out[3], out[1], out[4], out[2], out[5], out[6], out[7]))
                             }
                         } else {

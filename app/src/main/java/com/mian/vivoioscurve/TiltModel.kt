@@ -23,18 +23,28 @@ import kotlin.math.sin
  */
 data class TiltConfig(
     val enabled: Boolean = true,
-    val angleDeg: Float = 8f,        // 0..20 degrees
+    val angleDeg: Float = 12f,       // 0..25 degrees
     val depthFactor: Float = 0.9f,   // camera distance in window heights (bigger = subtler)
     val forceJavaPath: Boolean = true,
 )
 
 object TiltMath {
-    /** FlexMotion envelope(): 0 at both ends, peaks at 1 around progress 0.45. */
+    /**
+     * Wide tilt envelope: ramps up over the first 30% of the animation, holds near 1
+     * across the middle, and fades out in the last 20%. FlexMotion's single-hump
+     * envelope was 0 for too many frames (progress is ~1.0 for most of the spring),
+     * so the window barely tilted at all.
+     */
     fun envelope(progress: Float): Float {
-        val v = (progress / 0.90f).coerceIn(0f, 1f)
-        val u = 4f * v * (1f - v)
-        return u * u * (2f - u * u)
+        val p = progress.coerceIn(0f, 1f)
+        val rise = smooth(0f, 0.30f, p)
+        val fall = 1f - smooth(0.78f, 1.0f, p)
+        val v = if (p > 0.5f) fall else rise
+        return (v * v * (3f - 2f * v)).coerceIn(0f, 1f)
     }
+
+    private fun smooth(a: Float, b: Float, x: Float): Float =
+        ((x - a) / (b - a)).coerceIn(0f, 1f)
 
     /**
      * Combine the launcher's affine matrix [values] (Android 9-float order) with a 3D
@@ -104,24 +114,34 @@ object TiltMath {
 }
 
 /**
- * Shared animation progress written from the spring hook in the launcher process,
- * read by the render hook. Stale values (after the spring ends) fall back to 0 so
- * the window never stays tilted.
+ * Shared animation clock written by the spring hook in the launcher process and read by
+ * the render hook.
+ *
+ * RectFSpringAnim.y is a width-based interpolation (it sits at ~1.0 for most frames of
+ * the spring), so it is a poor animation clock. Instead we time-stamp the o0 callbacks:
+ * a gap of >120 ms marks a new animation, and the phase is elapsed / DURATION.
  */
 object TiltState {
-    @Volatile var progress: Float = 0f
-        private set
-    @Volatile private var stamp: Long = 0L
+    private const val GAP_NS = 120_000_000L
+    private const val STALE_NS = 700_000_000L
+    private const val DURATION = 0.42f  // seconds of visible tilt
 
-    fun set(p: Float) {
-        progress = p
-        stamp = System.nanoTime()
+    @Volatile var phase: Float = 0f
+        private set
+    @Volatile private var lastCall: Long = 0L
+    @Volatile private var start: Long = 0L
+
+    fun onSpring(nowNs: Long, p: Float) {
+        if (nowNs - lastCall > GAP_NS) start = nowNs
+        lastCall = nowNs
+        if (nowNs >= start) {
+            val elapsed = (nowNs - start) / 1e9f
+            phase = (elapsed / DURATION).coerceIn(0f, 1f)
+        }
     }
 
     fun fresh(): Float {
-        if (System.nanoTime() - stamp > 700_000_000L) return 0f
-        return progress
+        if (System.nanoTime() - lastCall > STALE_NS) return 0f
+        return phase
     }
-
-    fun isFresh(): Boolean = System.nanoTime() - stamp <= 700_000_000L
 }

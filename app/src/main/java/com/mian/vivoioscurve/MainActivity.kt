@@ -146,12 +146,12 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         }
         root.addView(tiltJavaSwitch)
         tiltAngleLabel = label(); root.addView(tiltAngleLabel)
-        tiltAngleSeek = seek(0, 20, prefs.getInt(Prefs.KEY_TILT_ANGLE, 8)) { v ->
+        tiltAngleSeek = seek(0, 25, prefs.getInt(Prefs.KEY_TILT_ANGLE, 12)) { v ->
             prefs.edit().putInt(Prefs.KEY_TILT_ANGLE, v).apply(); updateLabels(); push()
         }
         root.addView(tiltAngleSeek)
         tiltDepthLabel = label(); root.addView(tiltDepthLabel)
-        tiltDepthSeek = seek(40, 200, prefs.getInt(Prefs.KEY_TILT_DEPTH, 90)) { v ->
+        tiltDepthSeek = seek(20, 150, prefs.getInt(Prefs.KEY_TILT_DEPTH, 90)) { v ->
             prefs.edit().putInt(Prefs.KEY_TILT_DEPTH, v).apply(); updateLabels(); push()
         }
         root.addView(tiltDepthSeek)
@@ -211,7 +211,7 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
                     .putInt(Prefs.KEY_STRENGTH, 100)
                     .putInt(Prefs.KEY_SCALE, 100)
                     .putBoolean(Prefs.KEY_TILT_ENABLED, true)
-                    .putInt(Prefs.KEY_TILT_ANGLE, 8)
+                    .putInt(Prefs.KEY_TILT_ANGLE, 12)
                     .putInt(Prefs.KEY_TILT_DEPTH, 90)
                     .putBoolean(Prefs.KEY_TILT_FORCE_JAVA, true)
                     .apply()
@@ -305,8 +305,8 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         }
         tiltSwitch.isChecked = prefs.getBoolean(Prefs.KEY_TILT_ENABLED, true)
         tiltJavaSwitch.isChecked = prefs.getBoolean(Prefs.KEY_TILT_FORCE_JAVA, true)
-        tiltAngleSeek.progress = prefs.getInt(Prefs.KEY_TILT_ANGLE, 8).coerceIn(0, 20)
-        tiltDepthSeek.progress = (prefs.getInt(Prefs.KEY_TILT_DEPTH, 90) - 40).coerceIn(0, 160)
+        tiltAngleSeek.progress = prefs.getInt(Prefs.KEY_TILT_ANGLE, 12).coerceIn(0, 25)
+        tiltDepthSeek.progress = (prefs.getInt(Prefs.KEY_TILT_DEPTH, 90) - 20).coerceIn(0, 130)
         diagSwitch.isChecked = prefs.getBoolean(Prefs.KEY_DIAG_ENABLED, true)
         updateLabels()
         refreshDiag()
@@ -318,7 +318,7 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
         strengthLabel.text = "曲线强度  ${strengthSeek.progress}%"
         scaleLabel.text = "速度倍率  ${scaleSeek.progress + 50}%"
         tiltAngleLabel.text = "倾斜角度  ${tiltAngleSeek.progress}°"
-        tiltDepthLabel.text = "透视距离  ${"%.2f".format((tiltDepthSeek.progress + 40) / 100f)} 倍窗口高（越大越弱）"
+        tiltDepthLabel.text = "透视距离  ${"%.2f".format((tiltDepthSeek.progress + 20) / 100f)} 倍窗口高（越大越弱）"
     }
 
     private fun push() {
@@ -334,7 +334,7 @@ class MainActivity : Activity(), XposedServiceHelper.OnServiceListener {
                 .putInt(Prefs.KEY_STRENGTH, prefs.getInt(Prefs.KEY_STRENGTH, 100))
                 .putInt(Prefs.KEY_SCALE, prefs.getInt(Prefs.KEY_SCALE, 100))
                 .putBoolean(Prefs.KEY_TILT_ENABLED, prefs.getBoolean(Prefs.KEY_TILT_ENABLED, true))
-                .putInt(Prefs.KEY_TILT_ANGLE, prefs.getInt(Prefs.KEY_TILT_ANGLE, 8))
+                .putInt(Prefs.KEY_TILT_ANGLE, prefs.getInt(Prefs.KEY_TILT_ANGLE, 12))
                 .putInt(Prefs.KEY_TILT_DEPTH, prefs.getInt(Prefs.KEY_TILT_DEPTH, 90))
                 .putBoolean(Prefs.KEY_TILT_FORCE_JAVA, prefs.getBoolean(Prefs.KEY_TILT_FORCE_JAVA, true))
                 .putBoolean(Prefs.KEY_DIAG_ENABLED, prefs.getBoolean(Prefs.KEY_DIAG_ENABLED, true))
